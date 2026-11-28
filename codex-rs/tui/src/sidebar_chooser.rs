@@ -867,7 +867,7 @@ pub(crate) fn paint(
         };
         let title = if sidebar_style.use_theme_colors && !selected {
             let identity = crate::thread_color::thread_color(chat.id);
-            title.fg(crate::style::readable_color_on(identity, fill.bg))
+            title.fg(identity)
         } else {
             title.into()
         };
@@ -879,7 +879,7 @@ pub(crate) fn paint(
         {
             Span::styled(
                 crate::motion::loading_glyph(*started, sidebar_style.motion, sidebar_style.frames),
-                fill.fg(crate::style::accent_color_on(fill.bg)),
+                fill.fg(crate::style::accent_color()),
             )
         } else {
             Span::styled("○", if selected { style } else { secondary })

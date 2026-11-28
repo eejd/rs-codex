@@ -39,8 +39,7 @@ impl TranscriptView {
             .pointer
             .is_some_and(|point| target.contains(point));
         self.follow_control.area = Some(target);
-        let style =
-            crate::style::user_message_style().fg(crate::style::user_message_accent_color());
+        let style = crate::style::user_message_style().fg(crate::style::accent_color());
         let style = if hovered {
             style.reversed().bold()
         } else {

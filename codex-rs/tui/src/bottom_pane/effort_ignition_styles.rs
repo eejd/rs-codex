@@ -6,10 +6,6 @@ use ratatui::style::Color;
 use ratatui::style::Modifier;
 use ratatui::style::Style;
 
-use crate::color::blend;
-use crate::terminal_palette::StdoutColorLevel;
-use crate::terminal_palette::best_color_for_level;
-
 use super::EffortTier;
 use super::IgnitionStyle;
 
@@ -18,6 +14,8 @@ const PULSE_HALF_WIDTH: f32 = 4.5;
 const SPARK_START: Duration = Duration::from_millis(900);
 const SPARK_FRAME: Duration = Duration::from_millis(100);
 const SPARK_GLYPHS: &[&str] = &["·", "✦", "✧"];
+/// Shade glyphs from lightest to densest; denser glyphs mark the crest of a band.
+const SHADE_GLYPHS: [&str; 3] = ["░", "▒", "▓"];
 
 /// Band entries are `(launch_or_speed, travel_or_phase, strength_or_hue)`.
 type Band = (f32, f32, f32);
@@ -35,37 +33,27 @@ fn bands(style: IgnitionStyle, tier: EffortTier) -> &'static [Band] {
     }
 }
 
-/// Paint target clipped to the composer band. Backgrounds blend from the band
-/// tint; glyphs only land outside the protected draft and attachment rows.
+/// Paint target clipped to the composer band. Glyphs only land in empty cells
+/// outside the protected draft and attachment rows, and only ever set a
+/// foreground palette colour, never a background.
 pub(super) struct Canvas<'a> {
     pub(super) area: Rect,
     pub(super) protected: Rect,
     pub(super) buf: &'a mut Buffer,
-    pub(super) band_rgb: (u8, u8, u8),
-    pub(super) color_level: StdoutColorLevel,
 }
 
 impl Canvas<'_> {
-    fn tint(&mut self, x: u16, y: u16, hue: (u8, u8, u8), alpha: f32) {
-        if alpha < 0.02 || x >= self.area.width || y >= self.area.height {
+    fn shade_column(&mut self, x: u16, hue: Color, alpha: f32) {
+        if alpha < 0.02 || x >= self.area.width {
             return;
         }
-        let color = best_color_for_level(
-            blend(hue, self.band_rgb, alpha.clamp(0.0, 0.6)),
-            self.color_level,
-        );
-        if color != Color::default() {
-            self.buf[(self.area.x + x, self.area.y + y)].set_bg(color);
-        }
-    }
-
-    fn tint_column(&mut self, x: u16, hue: (u8, u8, u8), alpha: f32) {
+        let glyph = shade_glyph(alpha);
         for y in 0..self.area.height {
-            self.tint(x, y, hue, alpha);
+            self.glyph(x, y, glyph, hue);
         }
     }
 
-    fn glyph(&mut self, x: u16, y: u16, glyph: &'static str, hue: (u8, u8, u8), strength: f32) {
+    fn glyph(&mut self, x: u16, y: u16, glyph: &'static str, hue: Color) {
         if x >= self.area.width || y >= self.area.height {
             return;
         }
@@ -74,15 +62,19 @@ impl Canvas<'_> {
         if self.protected.contains((x, y).into()) || self.buf[(x, y)].symbol() != " " {
             return;
         }
-        let color = best_color_for_level(
-            blend(hue, self.band_rgb, strength.clamp(0.25, 1.0)),
-            self.color_level,
-        );
-        if color != Color::default() {
-            self.buf[(x, y)]
-                .set_symbol(glyph)
-                .set_style(Style::default().fg(color).add_modifier(Modifier::BOLD));
-        }
+        self.buf[(x, y)]
+            .set_symbol(glyph)
+            .set_style(Style::default().fg(hue).add_modifier(Modifier::BOLD));
+    }
+}
+
+fn shade_glyph(alpha: f32) -> &'static str {
+    if alpha < 0.12 {
+        SHADE_GLYPHS[0]
+    } else if alpha < 0.30 {
+        SHADE_GLYPHS[1]
+    } else {
+        SHADE_GLYPHS[2]
     }
 }
 
@@ -169,7 +161,7 @@ fn paint_bands(
     tier: EffortTier,
     style: IgnitionStyle,
     elapsed: Duration,
-    hues: [(u8, u8, u8); 3],
+    hues: [Color; 3],
     canvas: &mut Canvas<'_>,
 ) {
     let elapsed = elapsed.as_secs_f32();
@@ -195,23 +187,19 @@ fn paint_bands(
         if weight <= 0.01 {
             continue;
         }
-        let mut rgb = [0.0_f32; 3];
-        for (weight, (red, green, blue)) in weights.into_iter().zip(hues) {
-            rgb[0] += weight * f32::from(red);
-            rgb[1] += weight * f32::from(green);
-            rgb[2] += weight * f32::from(blue);
-        }
-        let hue = (
-            (rgb[0] / weight) as u8,
-            (rgb[1] / weight) as u8,
-            (rgb[2] / weight) as u8,
-        );
+        let dominant =
+            weights.iter().enumerate().fold(
+                0,
+                |best, (index, value)| {
+                    if *value > weights[best] { index } else { best }
+                },
+            );
         let alpha = if style == IgnitionStyle::Aurora {
             (weight * 0.40).min(0.50) * fade
         } else {
             weight * 0.55
         };
-        canvas.tint_column(column, hue, alpha);
+        canvas.shade_column(column, hues[dominant], alpha);
     }
 }
 
@@ -219,7 +207,7 @@ pub(super) fn paint_style(
     tier: EffortTier,
     style: IgnitionStyle,
     elapsed: Duration,
-    hues: [(u8, u8, u8); 3],
+    hues: [Color; 3],
     canvas: &mut Canvas<'_>,
 ) {
     paint_bands(tier, style, elapsed, hues, canvas);
@@ -232,7 +220,6 @@ pub(super) fn paint_style(
             /*y*/ 0,
             glyph,
             hues[0],
-            /*strength*/ 1.0,
         );
     }
 }

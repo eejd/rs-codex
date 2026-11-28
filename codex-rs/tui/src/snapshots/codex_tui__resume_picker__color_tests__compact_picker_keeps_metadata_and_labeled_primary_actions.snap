@@ -5,7 +5,7 @@ expression: "snapshots.join(\"\\n\")"
 Resume 118x30
  Resume a previous session
 
- Filter:  Cwd  All    Status:  Active  Archived    Sort:  Updated  Created
+ Filter:  Cwd  All    Status:  Active  Archived    Sort:  Updated  Created 
 
  Type to search
 
@@ -15,14 +15,14 @@ Resume 118x30
     Session 2
     now            fcoury/contrast
 
-    Session 3                                                                                                       
-    now            fcoury/contrast                                                                                 
+    Session 3
+    now            fcoury/contrast
 
     Session 4
     now            fcoury/contrast
 
-    Session 5                                                                                                       
-    now            fcoury/contrast                                                                                 
+    Session 5
+    now            fcoury/contrast
 
     Session 6
     now            fcoury/contrast

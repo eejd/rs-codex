@@ -19,7 +19,7 @@ expression: "(backend.to_string(), style_runs)"
         ),
         (
             9,
-            Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset),
+            Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset).dim(),
         ),
         (
             19,
@@ -27,6 +27,10 @@ expression: "(backend.to_string(), style_runs)"
         ),
         (
             25,
+            Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset).dim(),
+        ),
+        (
+            30,
             Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset),
         ),
     ],

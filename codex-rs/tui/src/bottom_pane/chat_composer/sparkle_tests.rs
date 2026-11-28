@@ -14,6 +14,7 @@ use crate::tui::FrameRequester;
 use pretty_assertions::assert_eq;
 use ratatui::layout::Position;
 use ratatui::style::Color;
+use ratatui::style::Modifier;
 
 use super::field::DOTS;
 
@@ -98,6 +99,36 @@ fn dots(buffer: &Buffer) -> Vec<(u16, u16, String)> {
             (x, y, cell.symbol().to_string())
         })
         .collect()
+}
+
+#[test]
+fn starfield_ignores_the_sampled_terminal_palette() {
+    let now = Instant::now();
+    let render = |colors| {
+        with_test_default_colors(colors, || {
+            let mut pane = pane();
+            pane.mark_fresh_task_for_sparkle("gpt-6-astra", &enabled());
+            draw(&pane.composer, /*width*/ 80, now).0
+        })
+    };
+    let day = render(DefaultColors {
+        fg: (0x37, 0x60, 0xbf),
+        bg: (0xe1, 0xe2, 0xe7),
+    });
+    let night = render(DefaultColors {
+        fg: (0xc0, 0xca, 0xf5),
+        bg: (0x1a, 0x1b, 0x26),
+    });
+
+    assert!(!dots(&day).is_empty());
+    assert_eq!(
+        day, night,
+        "stars must not depend on the sampled default colours"
+    );
+    for (x, y, _) in dots(&day) {
+        let cell = &day[(x, y)];
+        assert_eq!((cell.fg, cell.bg), (Color::Reset, Color::Reset));
+    }
 }
 
 fn key(pane: &mut BottomPane, key: KeyCode) -> InputResult {
@@ -192,14 +223,11 @@ fn sparkle_fades_without_adding_dots_and_finishes_by_fifteen_seconds() {
         let (finished, _) = draw(&pane.composer, /*width*/ 80, now + IDLE_TIMEOUT);
         assert!(!dots(&fading).is_empty());
         assert!(dots(&fading).iter().all(|dot| dots(&last).contains(dot)));
-        let contrast = |cell: &ratatui::buffer::Cell| match (cell.fg, cell.bg) {
-            (Color::Rgb(fr, fg, fb), Color::Rgb(br, bg, bb)) => {
-                u32::from(fr.abs_diff(br)) + u32::from(fg.abs_diff(bg)) + u32::from(fb.abs_diff(bb))
-            }
-            colors => panic!("expected true color: {colors:?}"),
-        };
+        // Brightness is carried by the DIM attribute alone: a fading star is never brighter than
+        // it was before the fade began.
         for (x, y, _) in dots(&fading) {
-            assert!(contrast(&fading[(x, y)]) < contrast(&last[(x, y)]));
+            let dimmed = |buffer: &Buffer| buffer[(x, y)].modifier.contains(Modifier::DIM);
+            assert!(dimmed(&fading) || !dimmed(&last));
         }
         assert!(dots(&finished).is_empty());
         pane.select_sparkle_model("astra", &enabled());

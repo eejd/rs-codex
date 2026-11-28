@@ -165,12 +165,7 @@ impl Default for MarkdownStyles {
 impl MarkdownStyles {
     fn for_theme(theme: &syntect::highlighting::Theme) -> Self {
         let foreground = |scopes: &[&str]| {
-            let mut style =
-                foreground_style_for_scopes_with_theme(theme, scopes).unwrap_or_default();
-            style.fg = style.fg.map(|foreground| {
-                crate::style::readable_color_on(foreground, /*background*/ None)
-            });
-            style
+            foreground_style_for_scopes_with_theme(theme, scopes).unwrap_or_default()
         };
         Self {
             h1: foreground(&["markup.heading.1.markdown", "markup.heading.markdown"])

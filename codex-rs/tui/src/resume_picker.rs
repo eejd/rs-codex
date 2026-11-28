@@ -9,8 +9,6 @@ use crate::app_server_session::unread_revision;
 use crate::backend_id::BackendId;
 use crate::clipboard_paste::normalize_pasted_search_query;
 use crate::clock_format::ClockFormat;
-use crate::color::blend;
-use crate::color::is_light;
 use crate::key_hint::KeyBindingListExt;
 use crate::key_hint::is_plain_text_key_event;
 use crate::keymap::ListAction;
@@ -21,10 +19,7 @@ use crate::markdown_render::render_streaming_markdown_lines_with_width_and_cwd a
 use crate::pager_overlay::Overlay;
 use crate::status::format_directory_display;
 use crate::style::footer_hint_label_style;
-use crate::style::readable_color_on;
 use crate::style::secondary_text_style;
-use crate::terminal_palette::best_color;
-use crate::terminal_palette::default_bg;
 use crate::text_formatting::truncate_text;
 use crate::thread_label::ThreadLabelStyle;
 use crate::thread_transcript::RawReasoningVisibility;
@@ -2509,7 +2504,6 @@ impl PickerState {
                     self,
                     is_selected,
                     is_expanded,
-                    /*is_zebra*/ false,
                     self.view_width.unwrap_or(u16::MAX),
                 )
                 .len()
@@ -2545,7 +2539,6 @@ impl PickerState {
                 self,
                 is_selected,
                 is_expanded,
-                /*is_zebra*/ false,
                 self.view_width.unwrap_or(u16::MAX),
             )
             .len();
@@ -2840,8 +2833,7 @@ fn toolbar_value(label: &'static str, active: bool, focused: bool) -> Span<'stat
         value.set_style(if focused {
             crate::bottom_pane::active_tab_style()
         } else {
-            let style = crate::style::user_message_style().bold().not_dim();
-            style.fg(readable_color_on(Color::Reset, style.bg))
+            crate::style::user_message_style().bold().not_dim()
         })
     } else {
         value.set_style(secondary_text_style())
@@ -3186,25 +3178,13 @@ fn render_transcript_loading_overlay(frame: &mut crate::custom_terminal::Frame, 
     frame.render_widget_ref(&Line::from(message.bold()), line);
 }
 
+/// Inverse video marks the loading box without any terminal-derived fill.
 fn transcript_loading_overlay_style() -> Style {
-    let Some(bg) = default_bg() else {
-        return Style::default()
-            .fg(Color::Reset)
-            .bg(Color::Reset)
-            .not_dim()
-            .not_reversed();
-    };
-    let (overlay, alpha) = if is_light(bg) {
-        ((0, 0, 0), 0.08)
-    } else {
-        ((255, 255, 255), 0.14)
-    };
-    let fill = best_color(blend(overlay, bg, alpha));
     Style::default()
-        .bg(fill)
-        .fg(readable_color_on(Color::Reset, Some(fill)))
+        .fg(Color::Reset)
+        .bg(Color::Reset)
         .not_dim()
-        .not_reversed()
+        .reversed()
 }
 
 #[derive(Clone, Copy)]
@@ -3328,9 +3308,7 @@ fn render_list(frame: &mut crate::custom_terminal::Frame, area: Rect, state: &Pi
                 == row
                     .thread_id
                     .map(|id| (row.backend_id.unwrap_or(state.backend_id), id));
-        let is_zebra = row_idx.is_multiple_of(2);
-        for line in render_session_lines(row, state, is_selected, is_expanded, is_zebra, area.width)
-        {
+        for line in render_session_lines(row, state, is_selected, is_expanded, area.width) {
             if y >= content_area.y.saturating_add(content_area.height) {
                 break;
             }
@@ -3375,12 +3353,7 @@ fn render_list(frame: &mut crate::custom_terminal::Frame, area: Rect, state: &Pi
 }
 
 fn more_line(label: &'static str) -> Line<'static> {
-    vec![
-        label
-            .fg(crate::style::accent_color_on(/*background*/ None))
-            .not_dim(),
-    ]
-    .into()
+    vec![label.fg(crate::style::accent_color()).not_dim()].into()
 }
 
 fn render_session_lines(
@@ -3388,15 +3361,14 @@ fn render_session_lines(
     state: &PickerState,
     is_selected: bool,
     is_expanded: bool,
-    is_zebra: bool,
     width: u16,
 ) -> Vec<Line<'static>> {
     match state.density {
         SessionListDensity::Comfortable => {
-            render_comfortable_session_lines(row, state, is_selected, is_expanded, is_zebra, width)
+            render_comfortable_session_lines(row, state, is_selected, is_expanded, width)
         }
         SessionListDensity::Dense => {
-            render_dense_session_lines(row, state, is_selected, is_expanded, is_zebra, width)
+            render_dense_session_lines(row, state, is_selected, is_expanded, width)
         }
     }
 }
@@ -3406,16 +3378,8 @@ fn render_comfortable_session_lines(
     state: &PickerState,
     is_selected: bool,
     is_expanded: bool,
-    is_zebra: bool,
     width: u16,
 ) -> Vec<Line<'static>> {
-    let row_style = if is_selected {
-        dense_selected_style()
-    } else if is_zebra {
-        dense_zebra_style()
-    } else {
-        Style::default()
-    };
     let marker = selection_marker(is_selected, is_expanded);
     let unread = state.unread_revision(row).is_some();
     let title = state.label_style(row).render_text(
@@ -3423,6 +3387,7 @@ fn render_comfortable_session_lines(
         (width as usize).saturating_sub(marker.width() + 2 * usize::from(unread)),
     );
     let title = session_title_span(title, row.thread_id, state.use_theme_colors, is_selected);
+    let row_style = is_selected.then(selected_session_style);
     let mut lines = vec![session_summary_line(
         vec![marker],
         title,
@@ -3458,7 +3423,10 @@ fn render_comfortable_session_lines(
         show_cwd,
         width,
     );
-    lines.extend(apply_session_row_background(footer_lines, row_style, width));
+    lines.extend(match row_style {
+        Some(style) => apply_session_row_background(footer_lines, style, width),
+        None => footer_lines,
+    });
     lines
 }
 
@@ -3480,21 +3448,8 @@ fn apply_line_background(mut line: Line<'static>, style: Style, width: u16) -> L
     }
     line.style = line.style.patch(style);
     for span in &mut line.spans {
-        // Preserve each role's hue and weight, then resolve it against the painted row.
+        // Preserve each role's hue and weight under the selection style.
         span.style = style.patch(span.style);
-        if style
-            .add_modifier
-            .contains(ratatui::style::Modifier::REVERSED)
-        {
-            span.style.fg = style.fg;
-            span.style = span.style.reversed();
-        } else {
-            span.style.fg = Some(readable_color_on(
-                span.style.fg.unwrap_or(Color::Reset),
-                span.style.bg,
-            ));
-            span.style = span.style.not_reversed();
-        }
     }
     line
 }
@@ -3504,7 +3459,6 @@ fn render_dense_session_lines(
     state: &PickerState,
     is_selected: bool,
     is_expanded: bool,
-    is_zebra: bool,
     width: u16,
 ) -> Vec<Line<'static>> {
     let marker = selection_marker(is_selected, is_expanded);
@@ -3526,7 +3480,6 @@ fn render_dense_session_lines(
         thread_id: row.thread_id,
         use_theme_colors: state.use_theme_colors,
         is_selected,
-        is_zebra,
         width,
     })];
     if is_expanded {
@@ -3544,18 +3497,11 @@ struct DenseSummaryInput<'a> {
     title: &'a str,
     label_style: ThreadLabelStyle,
     is_selected: bool,
-    is_zebra: bool,
     width: u16,
 }
 
 fn dense_summary_line(input: DenseSummaryInput<'_>) -> Line<'static> {
-    let row_style = if input.is_selected {
-        dense_selected_style()
-    } else if input.is_zebra {
-        dense_zebra_style()
-    } else {
-        Style::default()
-    };
+    let row_style = input.is_selected.then(selected_session_style);
     let marker_width = input.marker.width();
     let available = (input.width as usize).saturating_sub(marker_width);
     let columns = dense_columns(available);
@@ -3580,25 +3526,27 @@ fn dense_summary_line(input: DenseSummaryInput<'_>) -> Line<'static> {
     session_summary_line(spans, title, input.unread, row_style, input.width)
 }
 
-/// Paint the title and metadata first so contrast adjustment preserves the fixed blue dot.
+/// Paint the title and metadata first so the selection style never erases the unread marker.
 fn session_summary_line(
     mut prefix: Vec<Span<'static>>,
     title: Span<'static>,
     unread: bool,
-    row_style: Style,
+    row_style: Option<Style>,
     width: u16,
 ) -> Line<'static> {
     let title_index = prefix.len();
     prefix.push(title);
-    let mut line = apply_line_background(
-        prefix.into(),
-        row_style,
-        width.saturating_sub(2 * u16::from(unread)),
-    );
+    let mut line = Line::from(prefix);
+    if let Some(style) = row_style {
+        line = apply_line_background(line, style, width.saturating_sub(2 * u16::from(unread)));
+    }
     if unread {
         line.spans.splice(
             title_index..title_index,
-            [crate::style::task_marker(unread, row_style), " ".into()],
+            [
+                crate::style::task_marker(unread, row_style.unwrap_or_default()),
+                " ".into(),
+            ],
         );
     }
     line
@@ -3615,26 +3563,6 @@ fn dense_columns(width: usize) -> DenseColumns {
         date_width,
         title_width: width.saturating_sub(date_width),
     }
-}
-
-fn dense_zebra_style() -> Style {
-    dense_row_background_style(/*selected*/ false)
-}
-
-fn dense_selected_style() -> Style {
-    selected_session_style()
-}
-
-fn dense_row_background_style(selected: bool) -> Style {
-    let Some(bg) = default_bg() else {
-        return Style::default();
-    };
-    let (overlay, alpha) = if is_light(bg) {
-        ((0, 0, 0), if selected { 0.12 } else { 0.04 })
-    } else {
-        ((255, 255, 255), if selected { 0.12 } else { 0.055 })
-    };
-    Style::default().bg(best_color(blend(overlay, bg, alpha)))
 }
 
 fn dense_column_text(text: &str, width: usize) -> String {
@@ -3655,7 +3583,7 @@ fn selection_marker(is_selected: bool, is_expanded: bool) -> Span<'static> {
 }
 
 fn selected_session_style() -> Style {
-    crate::style::selection_style()
+    crate::bottom_pane::selection_style()
 }
 
 fn session_title_span(
@@ -4058,10 +3986,7 @@ fn conversation_assistant_style() -> Style {
 }
 
 fn conversation_user_style() -> Style {
-    Style::default()
-        .fg(readable_color_on(Color::Reset, /*background*/ None))
-        .not_dim()
-        .italic()
+    Style::default().not_dim().italic()
 }
 
 fn expanded_detail_line(label: &'static str, value: &str, width: u16) -> Line<'static> {
@@ -5224,7 +5149,6 @@ mod tests {
                 &state,
                 /*is_selected*/ false,
                 /*is_expanded*/ false,
-                /*is_zebra*/ false,
                 /*width*/ 30,
             )[0]
                 .to_string()
@@ -6532,7 +6456,7 @@ session_picker_view = "dense"
 
         let rendered = render_dense_session_lines(
             &row, &state, /*is_selected*/ false, /*is_expanded*/ false,
-            /*is_zebra*/ false, /*width*/ 100,
+            /*width*/ 100,
         )
         .into_iter()
         .map(|line| line.to_string())
@@ -6554,66 +6478,12 @@ session_picker_view = "dense"
             thread_id: None,
             use_theme_colors: true,
             is_selected: true,
-            is_zebra: false,
             width: 80,
         });
 
         assert_eq!(line.width(), 80);
         assert_eq!(line.style.fg, selected_session_style().fg);
         assert_eq!(line.spans[0].content, "› ");
-    }
-
-    #[test]
-    fn dense_zebra_summary_line_uses_full_width_background() {
-        let line = dense_summary_line(DenseSummaryInput {
-            unread: false,
-            marker: selection_marker(/*is_selected*/ false, /*is_expanded*/ false),
-            date: "15m ago",
-            title: "Zebra dense row",
-            label_style: ThreadLabelStyle::Plain,
-            thread_id: None,
-            use_theme_colors: true,
-            is_selected: false,
-            is_zebra: true,
-            width: 80,
-        });
-
-        assert_eq!(line.width(), 80);
-        assert_eq!(line.style.bg, dense_zebra_style().bg);
-    }
-
-    #[test]
-    fn comfortable_zebra_lines_use_full_width_background() {
-        let loader = page_only_loader(|_| {});
-        let mut state = PickerState::new(
-            crate::backend_id::BackendId::new(),
-            FrameRequester::test_dummy(),
-            loader,
-            ProviderFilter::MatchDefault(String::from("openai")),
-            /*show_all*/ true,
-            /*filter_cwd*/ None,
-            SessionPickerAction::Resume,
-        );
-        state.relative_time_reference =
-            Some(parse_timestamp_str("2026-05-02T12:00:00Z").expect("timestamp"));
-        let row = make_row(
-            "/tmp/a.jsonl",
-            "2026-05-02T11:45:00Z",
-            "Zebra comfortable row",
-        );
-
-        let lines = render_comfortable_session_lines(
-            &row, &state, /*is_selected*/ false, /*is_expanded*/ false,
-            /*is_zebra*/ true, /*width*/ 100,
-        );
-
-        assert_eq!(lines.len(), 2);
-        assert!(lines.iter().all(|line| line.width() == 100));
-        assert!(
-            lines
-                .iter()
-                .all(|line| line.style.bg == dense_zebra_style().bg)
-        );
     }
 
     #[test]

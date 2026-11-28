@@ -169,12 +169,7 @@ impl TranscriptView {
                     .remove_modifier(Modifier::DIM),
             );
         } else if layout.is_turn_disclosure() {
-            buf.set_style(
-                area,
-                Style::default()
-                    .fg(crate::style::user_message_accent_color())
-                    .bold(),
-            );
+            buf.set_style(area, Style::default().fg(accent_color()).bold());
         } else if row == usize::from(layout.separated) {
             buf.set_style(area, Style::default().underlined());
         }

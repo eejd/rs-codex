@@ -21,13 +21,8 @@ use ratatui::text::Line;
 use ratatui::text::Span;
 use tokio::time::Instant;
 
-use crate::color::blend;
-use crate::color::is_light;
 use crate::line_truncation::truncate_line_to_width;
 use crate::terminal_hyperlinks::HyperlinkLine;
-use crate::terminal_palette::best_color;
-use crate::terminal_palette::default_bg;
-use crate::terminal_palette::default_fg;
 
 use super::effort_ignition::EffortTier;
 
@@ -232,43 +227,17 @@ fn style_line(line: &mut Line<'static>, tier: EffortTier, opacity: f32, tint: f3
     }
 }
 
+/// Fade a status-line style with palette colours and the `DIM` attribute only.
+///
+/// Terminal-default text takes the tier's ANSI accent; explicit colours keep their own hue. No RGB
+/// is blended against a sampled terminal background, so the effect stays valid if the terminal
+/// flips between light and dark mid-transition.
 fn apply_fade(style: &mut Style, tier: EffortTier, opacity: f32, tint: f32) {
     let opacity = opacity.clamp(0.0, 1.0);
     let tint = tint.clamp(0.0, 1.0);
-    if matches!(style.fg, Some(color) if !matches!(color, Color::Rgb(..))) {
-        if opacity < 0.7 {
-            style.add_modifier |= Modifier::DIM;
-        }
-        return;
+    if matches!(style.fg, None | Some(Color::Reset)) && tint > 0.5 {
+        style.fg = Some(tier.fallback_color());
     }
-    let Some(background) = default_bg() else {
-        if tint > 0.5 {
-            style.fg = Some(tier.fallback_color());
-        }
-        if opacity < 0.7 {
-            style.add_modifier |= Modifier::DIM;
-        }
-        return;
-    };
-    let foreground = match style.fg {
-        Some(Color::Rgb(r, g, b)) => (r, g, b),
-        _ => default_fg().unwrap_or_else(|| {
-            if is_light(background) {
-                (32, 32, 32)
-            } else {
-                (224, 224, 224)
-            }
-        }),
-    };
-    let accent = tier.accent_rgb(is_light(background));
-    let tinted = blend(accent, foreground, tint);
-    let faded = blend(tinted, background, opacity);
-    let color = best_color(faded);
-    style.fg = Some(if color == Color::default() {
-        tier.fallback_color()
-    } else {
-        color
-    });
     if opacity < 0.7 {
         style.add_modifier |= Modifier::DIM;
     }

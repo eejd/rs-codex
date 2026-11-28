@@ -5173,26 +5173,37 @@ mod tests {
     }
 
     #[test]
-    fn light_terminal_palette_renders_light_composer_snapshot() {
-        let colors = crate::terminal_probe::DefaultColors {
-            fg: (0x55, 0x57, 0x53),
-            bg: (0xff, 0xff, 0xff),
+    fn composer_cells_ignore_the_sampled_terminal_palette() {
+        let render = |colors| {
+            crate::terminal_palette::with_test_default_colors(colors, || {
+                let (composer, _rx) = new_test_composer();
+                let area = Rect::new(
+                    /*x*/ 0, /*y*/ 0, /*width*/ 48, /*height*/ 6,
+                );
+                let mut buffer = Buffer::empty(area);
+                composer.render(area, &mut buffer);
+                buffer
+            })
         };
-
-        crate::terminal_palette::with_test_default_colors(colors, || {
-            let (composer, _rx) = new_test_composer();
-            let area = Rect::new(
-                /*x*/ 0, /*y*/ 0, /*width*/ 48, /*height*/ 6,
-            );
-            let mut buffer = Buffer::empty(area);
-            composer.render(area, &mut buffer);
-
-            assert_eq!(
-                buffer[(0, 1)].bg,
-                crate::terminal_palette::rgb_color((244, 244, 244))
-            );
-            insta::assert_snapshot!("light_terminal_palette_composer", format!("{buffer:?}"));
+        let day = render(crate::terminal_probe::DefaultColors {
+            fg: (0x37, 0x60, 0xbf),
+            bg: (0xe1, 0xe2, 0xe7),
         });
+        let night = render(crate::terminal_probe::DefaultColors {
+            fg: (0xc0, 0xca, 0xf5),
+            bg: (0x1a, 0x1b, 0x26),
+        });
+
+        assert_eq!(
+            day, night,
+            "composer cells must not depend on the sampled default colours"
+        );
+        assert!(
+            day.content()
+                .iter()
+                .all(|cell| cell.bg == ratatui::style::Color::Reset),
+            "the composer must not carry a fill that a palette flip would leave stale"
+        );
     }
 
     #[test]

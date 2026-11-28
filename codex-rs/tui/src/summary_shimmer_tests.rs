@@ -1,5 +1,6 @@
 use super::*;
 use pretty_assertions::assert_eq;
+use ratatui::style::Modifier;
 
 use crate::terminal_palette::with_test_default_colors;
 use crate::terminal_probe::DefaultColors;
@@ -38,105 +39,87 @@ fn rtl_headers_remain_stable_during_the_sweep() {
 }
 
 #[test]
-fn short_and_long_labels_sweep_smoothly_in_both_themes() {
-    let mut frames = Vec::new();
-    for (theme, colors) in [
-        (
-            "dark",
-            DefaultColors {
-                fg: (240, 240, 240),
-                bg: (16, 16, 16),
-            },
-        ),
-        (
-            "light",
-            DefaultColors {
-                fg: (16, 16, 16),
-                bg: (240, 240, 240),
-            },
-        ),
-    ] {
-        with_test_default_colors(colors, || {
-            for text in ["Working", "Preparing bootstrap diagnostics", "界e\u{301}界"] {
-                // Initial delay, the first sweep, the gap, and the next sweep.
-                for ms in [0, 850, 1100, 1350, 3600, 5100] {
-                    let spans =
-                        summary_shimmer(text, Duration::from_millis(ms), MotionMode::Animated);
-                    let levels = spans
-                        .iter()
-                        .map(|span| match span.style.fg {
-                            Some(ratatui::style::Color::Rgb(level, _, _)) => level,
-                            color => panic!("expected interpolated RGB, got {color:?}"),
-                        })
-                        .collect::<Vec<_>>();
-                    frames.push(format!("{theme} {text} {ms}ms: {levels:?}"));
-                }
+fn sweep_ignores_the_sampled_terminal_palette() {
+    let day = DefaultColors {
+        fg: (16, 16, 16),
+        bg: (240, 240, 240),
+    };
+    let night = DefaultColors {
+        fg: (240, 240, 240),
+        bg: (16, 16, 16),
+    };
+    for text in ["Working", "Preparing bootstrap diagnostics", "界e\u{301}界"] {
+        // Initial delay, the first sweep, the gap, and the next sweep.
+        for ms in [0, 850, 1100, 1350, 3600, 5100] {
+            let render = |colors| {
+                with_test_default_colors(colors, || {
+                    summary_shimmer(text, Duration::from_millis(ms), MotionMode::Animated)
+                })
+            };
+            let spans = render(day);
+            assert_eq!(spans, render(night), "{text} at {ms}ms");
+            for span in spans {
+                assert_eq!(span.style.fg, None);
+                assert_eq!(span.style.bg, None);
+                assert!(span.style.add_modifier.difference(Modifier::DIM).is_empty());
             }
-        });
+        }
     }
-    insta::assert_snapshot!(frames.join("\n"));
 }
 
 #[test]
-fn working_has_overlapping_highlights_without_frame_to_frame_flashes() {
-    with_test_default_colors(
-        DefaultColors {
-            fg: (240, 240, 240),
-            bg: (16, 16, 16),
-        },
-        || {
-            let mut previous = Vec::new();
-            // Sample two sweeps and the intervening gap at the status row's 32 ms cadence.
-            for ms in (0..=5600).step_by(/*step*/ 32) {
-                let spans =
-                    summary_shimmer("Working", Duration::from_millis(ms), MotionMode::Animated);
-                let brightness = spans
-                    .iter()
-                    .map(|span| match span.style.fg {
-                        Some(ratatui::style::Color::Rgb(r, _, _)) => r,
-                        color => panic!("expected interpolated RGB, got {color:?}"),
-                    })
-                    .collect::<Vec<_>>();
-                if brightness.iter().any(|value| *value > 220) {
-                    assert!(brightness.iter().filter(|value| **value > 160).count() >= 2);
-                }
-                for (current, previous) in brightness.iter().zip(&previous) {
-                    // At this speed the cosine band's maximum change over 32 ms is
-                    // 112 * sin(PI * (13 * 0.032) / 6), rounded up.
-                    assert!(u8::abs_diff(*current, *previous) <= 25);
-                }
-                previous = brightness;
-            }
-            let midpoint = summary_shimmer(
-                "Working",
-                Duration::from_millis(/*millis*/ 1100),
-                MotionMode::Animated,
+fn working_has_a_contiguous_band_that_moves_across_the_label() {
+    let highlighted = |ms| {
+        summary_shimmer("Working", Duration::from_millis(ms), MotionMode::Animated)
+            .iter()
+            .map(|span| !span.style.add_modifier.contains(Modifier::DIM))
+            .collect::<Vec<_>>()
+    };
+    let mut centers = Vec::new();
+    // Sample two sweeps and the intervening gap at the status row's 32 ms cadence.
+    for ms in (0..=5600).step_by(/*step*/ 32) {
+        let frame = highlighted(ms);
+        let first = frame.iter().position(|on| *on);
+        let last = frame.iter().rposition(|on| *on);
+        if let (Some(first), Some(last)) = (first, last) {
+            assert!(
+                frame[first..=last].iter().all(|on| *on),
+                "highlight must stay contiguous at {ms}ms: {frame:?}"
             );
-            let expected = "Working"
-                .chars()
-                .zip([128, 156, 212, 240, 212, 156, 128])
-                .map(|(ch, level)| {
-                    Span::styled(
-                        ch.to_string(),
-                        Style::default().fg(rgb_color((level, level, level))),
-                    )
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(midpoint, expected);
-        },
+            centers.push(first + last);
+        }
+    }
+    assert!(
+        centers.windows(2).any(|pair| pair[0] != pair[1]),
+        "the highlighted band must move"
     );
+
+    let midpoint = summary_shimmer(
+        "Working",
+        Duration::from_millis(/*millis*/ 1100),
+        MotionMode::Animated,
+    );
+    let expected = "Working"
+        .chars()
+        .zip([true, true, false, false, false, true, true])
+        .map(|(ch, dimmed)| {
+            Span::styled(
+                ch.to_string(),
+                if dimmed {
+                    Style::default().dim()
+                } else {
+                    Style::default()
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(midpoint, expected);
 }
 
 #[test]
 fn sweep_preserves_combining_characters_and_emoji_clusters() {
     let text = "e\u{301}👨‍👩‍👧‍👦界";
-    let spans = with_test_default_colors(
-        DefaultColors {
-            fg: (240, 240, 240),
-            bg: (16, 16, 16),
-        },
-        || summary_shimmer(text, Duration::ZERO, MotionMode::Animated),
-    );
+    let spans = summary_shimmer(text, Duration::ZERO, MotionMode::Animated);
     assert_eq!(
         spans
             .iter()

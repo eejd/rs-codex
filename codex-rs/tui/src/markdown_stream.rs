@@ -255,10 +255,7 @@ mod tests {
         let l = &out[0];
         assert_eq!(
             l.style.fg,
-            foreground_style_for_scopes(&["markup.quote"])
-                .unwrap()
-                .fg
-                .map(|color| crate::style::readable_color_on(color, /*background*/ None)),
+            foreground_style_for_scopes(&["markup.quote"]).unwrap().fg,
             "expected themed blockquote foreground, got {:?}",
             l.style.fg
         );
@@ -281,10 +278,7 @@ mod tests {
             })
             .collect();
         assert_eq!(non_blank.len(), 2);
-        let expected_color = foreground_style_for_scopes(&["markup.quote"])
-            .unwrap()
-            .fg
-            .map(|color| crate::style::readable_color_on(color, /*background*/ None));
+        let expected_color = foreground_style_for_scopes(&["markup.quote"]).unwrap().fg;
         assert_eq!(
             [non_blank[0].style.fg, non_blank[1].style.fg],
             [expected_color; 2]
@@ -298,10 +292,7 @@ mod tests {
             /*finalize*/ true,
         );
         assert_eq!(out.len(), 2);
-        let expected_color = foreground_style_for_scopes(&["markup.quote"])
-            .unwrap()
-            .fg
-            .map(|color| crate::style::readable_color_on(color, /*background*/ None));
+        let expected_color = foreground_style_for_scopes(&["markup.quote"]).unwrap().fg;
         assert_eq!([out[0].style.fg, out[1].style.fg], [expected_color; 2]);
     }
 
@@ -354,10 +345,7 @@ mod tests {
             non_blank.len() >= 2,
             "expected wrapped blockquote to span multiple lines"
         );
-        let expected_color = foreground_style_for_scopes(&["markup.quote"])
-            .unwrap()
-            .fg
-            .map(|color| crate::style::readable_color_on(color, /*background*/ None));
+        let expected_color = foreground_style_for_scopes(&["markup.quote"]).unwrap().fg;
         for (i, l) in non_blank.iter().enumerate() {
             assert_eq!(
                 l.spans[0].style.fg, expected_color,
