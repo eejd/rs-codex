@@ -27,6 +27,8 @@ use super::ChatComposer;
 use super::FooterMode;
 use super::InputResult;
 use crate::bottom_pane::BottomPane;
+use crate::terminal_palette::StdoutColorLevel;
+use crate::terminal_palette::effective_stdout_color_level;
 
 #[path = "sparkle_field.rs"]
 mod field;
@@ -379,6 +381,8 @@ impl ChatComposer {
             || matches!(self.footer_mode(), FooterMode::ShortcutOverlay(_))
             || area.height < 3
             || textarea.is_empty()
+            // No colour support (including NO_COLOR): leave the decoration off.
+            || effective_stdout_color_level() == StdoutColorLevel::Unknown
         {
             return;
         }

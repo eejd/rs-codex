@@ -97,7 +97,7 @@ fn effort_animation_requires_motion_and_a_reliable_palette() {
 #[test]
 fn prompt_accent_is_the_tier_ansi_color_once_charged() {
     for (tier, expected) in [
-        (EffortTier::Max, Color::Yellow),
+        (EffortTier::Max, Color::Red),
         (EffortTier::Ultra, Color::Magenta),
     ] {
         for color_level in [
@@ -124,7 +124,7 @@ fn max_and_ultra_prompts_render_their_accent_and_glyph() {
         /*x*/ 0, /*y*/ 0, /*width*/ 1, /*height*/ 1,
     );
     for (tier, glyph, color) in [
-        (EffortTier::Max, "›", Color::Yellow),
+        (EffortTier::Max, "›", Color::Red),
         (EffortTier::Ultra, "»", Color::Magenta),
     ] {
         let mut buf = Buffer::empty(area);

@@ -111,8 +111,13 @@ impl EffortTier {
         }
     }
 
+    /// Red rather than Yellow for `Max`: yellow vanishes on many light palettes and the
+    /// background is deliberately not sampled to compensate.
     fn accent(self) -> Color {
-        self.hues()[0]
+        match self {
+            Self::Max => Color::Red,
+            Self::Ultra => self.hues()[0],
+        }
     }
 
     pub(crate) fn prompt(self, charge: f32) -> Span<'static> {

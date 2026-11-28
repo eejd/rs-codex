@@ -49,7 +49,7 @@ impl EffortTier {
 
     fn fallback_color(self) -> Color {
         match self {
-            Self::Max => Color::Yellow,
+            Self::Max => Color::Red,
             Self::Ultra => Color::Magenta,
         }
     }
