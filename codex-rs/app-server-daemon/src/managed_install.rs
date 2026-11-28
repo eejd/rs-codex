@@ -70,6 +70,11 @@ pub(crate) fn managed_codex_bin(codex_home: &Path) -> PathBuf {
     }
 }
 
+/// The MacPorts-installed Codex (compiled in via `CODEX_MACPORTS_BIN`), if any.
+pub(crate) fn packaged_codex_bin() -> Option<PathBuf> {
+    option_env!("CODEX_MACPORTS_BIN").map(PathBuf::from)
+}
+
 /// Only latest-channel stable releases may run the public latest-version updater.
 pub(crate) fn is_stable_standalone_release(codex_home: &Path, codex_bin: &Path) -> bool {
     let standalone = package_root(codex_home);

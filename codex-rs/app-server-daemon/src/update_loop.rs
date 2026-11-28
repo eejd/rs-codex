@@ -50,6 +50,9 @@ pub(crate) async fn request_manual_update(
     daemon: &Daemon,
     http_client_factory: HttpClientFactory,
 ) -> Result<crate::UpdateOutput> {
+    if daemon.uses_external_codex() {
+        return manual_update::unsupported(daemon).await;
+    }
     if daemon
         .pid_file
         .file_name()
@@ -81,6 +84,10 @@ pub(crate) async fn run(
     restore_release: Option<String>,
 ) -> Result<()> {
     let daemon = Daemon::from_environment()?;
+    // MacPorts owns upgrades; the packaged binary never runs a self-update loop.
+    if daemon.uses_external_codex() {
+        return Ok(());
+    }
     crate::backend::stderr_log::start(daemon.update_pid_file.with_extension("stderr.log"));
     let http = RouteAwareClientPool::new_without_request_logging(
         http_client_factory,

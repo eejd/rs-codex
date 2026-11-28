@@ -44,6 +44,7 @@ use codex_utils_home_dir::find_codex_home;
 use managed_install::managed_codex_bin;
 #[cfg(any(unix, windows))]
 use managed_install::managed_codex_version;
+use managed_install::packaged_codex_bin;
 use serde::Serialize;
 use settings::DaemonSettings;
 use settings::MAX_SHUTDOWN_GRACE_SECONDS;
@@ -360,7 +361,13 @@ impl Daemon {
             .as_path()
             .to_path_buf();
         let state_dir = codex_home.as_path().join(STATE_DIR_NAME);
-        let managed_codex_bin = managed_codex_bin(codex_home.as_path());
+        let user_managed_codex_bin = managed_codex_bin(codex_home.as_path());
+        // MacPorts owns upgrades: without a user-managed install, run the
+        // packaged binary and never download or replace anything.
+        let managed_codex_bin = match packaged_codex_bin() {
+            Some(packaged) if !user_managed_codex_bin.is_file() => packaged,
+            _ => user_managed_codex_bin,
+        };
         // Old CLIs must not mistake a daemon-owned installation for their backend.
         let (pid_file, update_pid_file) =
             if managed_codex_bin.starts_with(codex_home.as_path().join("packages/standalone")) {
@@ -377,6 +384,11 @@ impl Daemon {
             settings_file: state_dir.join(SETTINGS_FILE_NAME),
             managed_codex_bin,
         })
+    }
+
+    /// True when the daemon runs the MacPorts binary instead of a user-managed install.
+    pub(crate) fn uses_external_codex(&self) -> bool {
+        packaged_codex_bin().is_some_and(|packaged| packaged == self.managed_codex_bin)
     }
 
     fn diagnostic(&self, message: std::fmt::Arguments<'_>) {
@@ -1016,7 +1028,8 @@ impl Daemon {
 
     async fn ensure_managed_updater(&self, settings: &DaemonSettings) -> Result<bool> {
         let updater = backend::pid_update_loop_backend(self.backend_paths(settings));
-        if !settings.auto_update_enabled {
+        // The external (MacPorts) binary is upgraded by its package manager.
+        if self.uses_external_codex() || !settings.auto_update_enabled {
             updater.stop().await?;
             return Ok(false);
         }
@@ -1054,6 +1067,9 @@ impl Daemon {
     }
 
     fn is_stable_standalone_release(&self) -> Result<bool> {
+        if self.uses_external_codex() {
+            return Ok(false);
+        }
         let codex_home = self
             .settings_file
             .parent()
@@ -1066,6 +1082,9 @@ impl Daemon {
     }
 
     fn current_managed_codex_bin(&self) -> Result<PathBuf> {
+        if self.uses_external_codex() {
+            return Ok(self.managed_codex_bin.clone());
+        }
         // An installer can move a legacy binary into bin/ while this updater runs.
         let home = self
             .settings_file

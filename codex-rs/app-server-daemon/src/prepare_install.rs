@@ -28,6 +28,10 @@ pub struct InstallRequest {
 
 /// Prepare a missing package while the caller holds the daemon operation lock.
 pub(super) async fn prepare(daemon: &Daemon, settings: &DaemonSettings) -> Result<()> {
+    // MacPorts owns the installation; there is no package to prepare.
+    if daemon.uses_external_codex() {
+        return Ok(());
+    }
     let source = InstallContext::current().package_layout.as_ref();
     // Keep package replacement state out of the CLI dispatcher's async stack frame.
     Box::pin(prepare_from_package(
@@ -51,6 +55,10 @@ pub async fn update_from_cli(
     #[cfg(windows)]
     crate::backend::windows::ensure_not_elevated()?;
     let daemon = Daemon::from_environment()?;
+    anyhow::ensure!(
+        !daemon.uses_external_codex(),
+        "this Codex is installed and upgraded by MacPorts; run `sudo port upgrade codex` instead"
+    );
     let settings = daemon.load_settings().await?;
     let source = InstallContext::current().package_layout.as_ref();
     if !Box::pin(prepare_from_package(

@@ -162,6 +162,8 @@ pub(super) fn supported(daemon: &Daemon) -> Result<bool> {
 
 const UNSUPPORTED_MESSAGE: &str =
     "This command requires a daemon package selected from its managed releases directory.";
+const EXTERNAL_MESSAGE: &str =
+    "This Codex is installed and upgraded by MacPorts; run `sudo port upgrade codex` instead.";
 
 pub(super) async fn unsupported(daemon: &Daemon) -> Result<UpdateOutput> {
     let managed_codex_path = daemon.current_managed_codex_bin()?;
@@ -173,7 +175,12 @@ pub(super) async fn unsupported(daemon: &Daemon) -> Result<UpdateOutput> {
             .ok()
             .map(|info| info.app_server_version),
         managed_codex_path,
-        message: UNSUPPORTED_MESSAGE.to_string(),
+        message: if daemon.uses_external_codex() {
+            EXTERNAL_MESSAGE
+        } else {
+            UNSUPPORTED_MESSAGE
+        }
+        .to_string(),
     })
 }
 
