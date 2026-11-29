@@ -401,13 +401,12 @@ fn finalized_agent_cell_replays_visualization_link() {
     assert_eq!(
         url_span.style,
         Style::new()
-            .fg(crate::style::readable_color_on(
+            .fg(
                 crate::render::highlight::foreground_style_for_scopes(&["markup.underline.link"])
                     .unwrap()
                     .fg
-                    .unwrap(),
-                /*background*/ None,
-            ))
+                    .unwrap()
+            )
             .underlined()
     );
     let destinations = lines

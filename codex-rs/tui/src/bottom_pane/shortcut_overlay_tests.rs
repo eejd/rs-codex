@@ -152,17 +152,18 @@ fn shortcut_overlay_draws_base_keyboard_and_falls_back_to_the_list() {
 }
 
 #[test]
-fn shortcut_keyboard_adapts_to_probed_and_unknown_terminal_colors() {
+fn shortcut_keyboard_ignores_the_sampled_terminal_palette() {
     let mut props = props();
     props.mode = FooterMode::ShortcutOverlay(ShortcutView::Keyboard);
+    let mut renders = Vec::new();
     for colors in [
         Some(crate::terminal_probe::DefaultColors {
-            fg: (230, 230, 230),
-            bg: (20, 20, 20),
+            fg: (0xc0, 0xca, 0xf5),
+            bg: (0x1a, 0x1b, 0x26),
         }),
         Some(crate::terminal_probe::DefaultColors {
-            fg: (20, 20, 20),
-            bg: (245, 245, 245),
+            fg: (0x37, 0x60, 0xbf),
+            bg: (0xe1, 0xe2, 0xe7),
         }),
         None,
     ] {
@@ -181,17 +182,21 @@ fn shortcut_keyboard_adapts_to_probed_and_unknown_terminal_colors() {
                 .find(|span| span.content.trim() == "Esc")
                 .unwrap()
                 .style;
-            if colors.is_some() {
-                assert_ne!(panel, cap.bg);
-                assert_ne!(cap.bg, bound.bg);
-                assert_ne!(panel, bound.bg);
-            } else {
-                assert_eq!(panel, Some(ratatui::style::Color::Reset));
-                assert_eq!(cap.bg, panel);
-                assert_ne!(cap, bound);
-            }
+            assert_eq!(panel, Some(ratatui::style::Color::Reset));
+            assert_eq!(cap.bg, panel);
+            assert!(
+                !cap.add_modifier
+                    .contains(ratatui::style::Modifier::REVERSED)
+            );
+            assert!(
+                bound
+                    .add_modifier
+                    .contains(ratatui::style::Modifier::REVERSED)
+            );
+            renders.push(rendered);
         });
     }
+    assert!(renders.windows(2).all(|pair| pair[0] == pair[1]));
 }
 
 #[test]

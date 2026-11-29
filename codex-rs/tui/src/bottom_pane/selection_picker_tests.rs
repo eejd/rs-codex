@@ -189,62 +189,49 @@ fn shrinking_the_browser_keeps_selection_visible_without_navigation() {
 }
 
 #[test]
-fn overflow_arrows_follow_the_painted_picker_surface() {
-    for (fg, bg) in [
-        ((32, 32, 32), (255, 255, 255)),
-        ((240, 240, 240), (24, 24, 24)),
-        ((240, 240, 240), (80, 80, 80)),
-        ((32, 32, 32), (130, 130, 130)),
-    ] {
-        crate::terminal_palette::with_test_default_colors(
-            crate::terminal_probe::DefaultColors { fg, bg },
-            || {
-                for surface in [PickerSurface::Panel, PickerSurface::Terminal] {
+fn picker_cells_ignore_the_sampled_terminal_palette() {
+    for surface in [PickerSurface::Panel, PickerSurface::Terminal] {
+        let render = |fg, bg| {
+            crate::terminal_palette::with_test_default_colors(
+                crate::terminal_probe::DefaultColors { fg, bg },
+                || {
                     let mut view = browser();
                     view.picker_surface = surface;
                     view.state.selected_idx = Some(15);
                     view.state.scroll_top = 12;
-                    let (text, buf) = render_browser(&view, /*width*/ 60, /*height*/ 18);
-                    let selected_y = text
-                        .lines()
-                        .position(|line| line.starts_with('›'))
-                        .expect("focused row") as u16;
-                    let selected_background = selection_style().bg.unwrap();
-                    assert_eq!(
-                        (0..buf.area.width)
-                            .map(|x| buf[(x, selected_y)].bg)
-                            .collect::<Vec<_>>(),
-                        vec![selected_background; usize::from(buf.area.width)],
-                    );
-                    let background = match surface {
-                        PickerSurface::Panel => crate::style::user_message_style().bg.unwrap(),
-                        PickerSurface::Terminal => Color::Reset,
-                    };
-                    let arrows = (0..buf.area.height)
-                        .filter(|&y| matches!(buf[(0, y)].symbol(), "↑" | "↓"))
-                        .map(|y| (y, buf[(0, y)].clone(), buf[(1, y)].clone()))
-                        .collect::<Vec<_>>();
-                    assert_eq!(
-                        arrows
-                            .iter()
-                            .map(|(_, cell, _)| cell.symbol())
-                            .collect::<Vec<_>>(),
-                        vec!["↑", "↓"],
-                    );
-                    for (y, cell, adjacent) in &arrows {
-                        assert_ne!(*y, selected_y);
-                        assert_ne!(cell.bg, selected_background);
-                        assert_eq!(
-                            (cell.fg, cell.bg, adjacent.bg),
-                            (
-                                crate::style::accent_color_on(Some(background)),
-                                background,
-                                background,
-                            ),
-                        );
-                    }
-                }
-            },
+                    render_browser(&view, /*width*/ 60, /*height*/ 18)
+                },
+            )
+        };
+        let (text, day) = render((32, 32, 32), (255, 255, 255));
+        let (_, night) = render((240, 240, 240), (24, 24, 24));
+
+        assert_eq!(
+            day, night,
+            "{surface:?} cells must not depend on the sampled default colours"
         );
+        assert!(
+            day.content().iter().all(|cell| cell.bg == Color::Reset),
+            "{surface:?} cells must not carry a fill that a palette flip would leave stale"
+        );
+        let selected_y = text
+            .lines()
+            .position(|line| line.starts_with('›'))
+            .expect("focused row") as u16;
+        assert_eq!(day[(0, selected_y)].fg, selection_style().fg.unwrap());
+        let arrows = (0..day.area.height)
+            .filter(|&y| matches!(day[(0, y)].symbol(), "↑" | "↓"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            arrows
+                .iter()
+                .map(|&y| day[(0, y)].symbol())
+                .collect::<Vec<_>>(),
+            vec!["↑", "↓"],
+        );
+        for y in arrows {
+            assert_ne!(y, selected_y);
+            assert_eq!(day[(0, y)].fg, crate::style::accent_color());
+        }
     }
 }

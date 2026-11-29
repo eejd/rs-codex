@@ -7,18 +7,12 @@
 //! is present, the content text is syntax-highlighted using
 //! [`crate::render::highlight`].
 //!
-//! **Theme-aware styling:** diff backgrounds adapt to the terminal's
-//! background lightness via [`DiffTheme`].  Dark terminals get muted tints
-//! (`#212922` green, `#3C170F` red); light terminals get GitHub-style pastels
-//! with distinct gutter backgrounds for contrast. The renderer uses fixed
-//! palettes for truecolor / 256-color / 16-color terminals so add/delete lines
-//! remain visually distinct even when quantizing to limited palettes.
-//!
-//! **Syntax-theme scope backgrounds:** when the active syntax theme defines
-//! background colors for `markup.inserted` / `markup.deleted` (or fallback
-//! `diff.inserted` / `diff.deleted`) scopes, those colors override the
-//! hardcoded palette for rich color levels.  ANSI-16 mode always uses
-//! foreground-only styling regardless of theme scope backgrounds.
+//! **Palette-safe styling:** diff lines never set a background and never
+//! consult the terminal's sampled default colours. Added and deleted lines use
+//! the terminal's ANSI green and red for the sign and plain content, context
+//! lines keep the terminal-default foreground, and the line-number gutter is
+//! dimmed. Every colour is a palette entry the terminal itself repaints, so a
+//! light/dark appearance flip cannot leave stale RGB fills behind.
 //!
 //! **Highlighting strategy for `Update` diffs:** the renderer highlights each
 //! hunk as a single concatenated block rather than line-by-line.  This
@@ -29,8 +23,7 @@
 //!
 //! **Wrapping:** long lines are hard-wrapped at the available column width.
 //! Syntax-highlighted spans are split at character boundaries with styles
-//! preserved across the split so that no color information is lost. Theme foregrounds
-//! are resolved against the painted diff fill, without dimming corrected syntax colors.
+//! preserved across the split so that no color information is lost.
 
 use diffy::Hunk;
 use ratatui::buffer::Buffer;
@@ -54,38 +47,9 @@ const TAB_REPLACEMENT: &str = "    ";
 /// Display width of a tab character in columns.
 const TAB_WIDTH: usize = TAB_REPLACEMENT.len();
 
-// -- Diff background palette --------------------------------------------------
-//
-// Dark-theme tints are subtle enough to avoid clashing with syntax colors.
-// Light-theme values match GitHub's diff colors for familiarity.  The gutter
-// (line-number column) uses slightly more saturated variants on light
-// backgrounds so the numbers remain readable against the pastel line background.
-// Truecolor palette.
-const DARK_TC_ADD_LINE_BG_RGB: (u8, u8, u8) = (33, 58, 43); // #213A2B
-const DARK_TC_DEL_LINE_BG_RGB: (u8, u8, u8) = (74, 34, 29); // #4A221D
-const LIGHT_TC_ADD_LINE_BG_RGB: (u8, u8, u8) = (218, 251, 225); // #dafbe1
-const LIGHT_TC_DEL_LINE_BG_RGB: (u8, u8, u8) = (255, 235, 233); // #ffebe9
-const LIGHT_TC_ADD_NUM_BG_RGB: (u8, u8, u8) = (172, 238, 187); // #aceebb
-const LIGHT_TC_DEL_NUM_BG_RGB: (u8, u8, u8) = (255, 206, 203); // #ffcecb
-const LIGHT_TC_GUTTER_FG_RGB: (u8, u8, u8) = (31, 35, 40); // #1f2328
-
-// 256-color palette.
-const DARK_256_ADD_LINE_BG_IDX: u8 = 22;
-const DARK_256_DEL_LINE_BG_IDX: u8 = 52;
-const LIGHT_256_ADD_LINE_BG_IDX: u8 = 194;
-const LIGHT_256_DEL_LINE_BG_IDX: u8 = 224;
-const LIGHT_256_ADD_NUM_BG_IDX: u8 = 157;
-const LIGHT_256_DEL_NUM_BG_IDX: u8 = 217;
-const LIGHT_256_GUTTER_FG_IDX: u8 = 236;
-
-use crate::color::is_light;
-use crate::color::perceptual_distance;
 use crate::diff_model::FileChange;
 use crate::exec_command::relativize_to_home;
 use crate::render::Insets;
-use crate::render::highlight::DiffScopeBackground;
-use crate::render::highlight::DiffScopeBackgrounds;
-use crate::render::highlight::diff_scope_backgrounds;
 use crate::render::highlight::exceeds_highlight_limits;
 use crate::render::highlight::highlight_code_to_styled_spans;
 use crate::render::renderable::ColumnRenderable;
@@ -96,216 +60,18 @@ use crate::terminal_hyperlinks::LineWrapPolicy;
 use crate::terminal_hyperlinks::LogicalLineSource;
 use crate::terminal_hyperlinks::prefix_hyperlink_lines;
 use crate::terminal_hyperlinks::visible_lines;
-use crate::terminal_palette::StdoutColorLevel;
-use crate::terminal_palette::XTERM_COLORS;
-use crate::terminal_palette::default_bg;
-use crate::terminal_palette::indexed_color;
-use crate::terminal_palette::rgb_color;
-use crate::terminal_palette::stdout_color_level;
 use crate::width::display_width;
 use codex_git_utils::get_git_repo_root;
-use codex_terminal_detection::TerminalName;
-use codex_terminal_detection::terminal_info;
 
 /// Classifies a diff line for gutter sign rendering and style selection.
 ///
 /// `Insert` renders with a `+` sign and green text, `Delete` with `-` and red
-/// text (plus dim overlay when syntax-highlighted), and `Context` with a space
-/// and default styling.
+/// text, and `Context` with a space and default styling.
 #[derive(Clone, Copy)]
 pub(crate) enum DiffLineType {
     Insert,
     Delete,
     Context,
-}
-
-/// Controls which color palette the diff renderer uses for backgrounds and
-/// gutter styling.
-///
-/// Determined once per `render_change` call via [`diff_theme`], which probes
-/// the terminal's queried background color.  When the background cannot be
-/// determined (common in CI or piped output), `Dark` is used as the safe
-/// default.
-#[derive(Clone, Copy, Debug)]
-enum DiffTheme {
-    Dark,
-    Light,
-}
-
-/// Palette depth the diff renderer will target.
-///
-/// This is the *renderer's own* notion of color depth, derived from — but not
-/// identical to — the raw [`StdoutColorLevel`] reported by `supports-color`.
-/// The indirection exists because some terminals (notably Windows Terminal)
-/// advertise only ANSI-16 support while actually rendering truecolor sequences
-/// correctly; [`diff_color_level_for_terminal`] promotes those cases so the
-/// diff output uses the richer palette.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum DiffColorLevel {
-    TrueColor,
-    Ansi256,
-    Ansi16,
-}
-
-/// Subset of [`DiffColorLevel`] that supports tinted backgrounds.
-///
-/// ANSI-16 terminals render backgrounds with bold, saturated palette entries
-/// that overpower syntax tokens.  This type encodes the invariant "we have
-/// enough color depth for pastel tints" so that background-producing helpers
-/// (`add_line_bg`, `del_line_bg`, `light_add_num_bg`, `light_del_num_bg`)
-/// never need an unreachable ANSI-16 arm.
-///
-/// Construct via [`RichDiffColorLevel::from_diff_color_level`], which returns
-/// `None` for ANSI-16 — callers branch on the `Option` and skip backgrounds
-/// entirely when `None`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RichDiffColorLevel {
-    TrueColor,
-    Ansi256,
-}
-
-impl RichDiffColorLevel {
-    /// Extract a rich level, returning `None` for ANSI-16.
-    fn from_diff_color_level(level: DiffColorLevel) -> Option<Self> {
-        match level {
-            DiffColorLevel::TrueColor => Some(Self::TrueColor),
-            DiffColorLevel::Ansi256 => Some(Self::Ansi256),
-            DiffColorLevel::Ansi16 => None,
-        }
-    }
-}
-
-/// Pre-resolved background colors for insert and delete diff lines.
-///
-/// Computed once per `render_change` call from the active syntax theme's
-/// scope backgrounds (via [`resolve_diff_backgrounds`]) and then threaded
-/// through every style helper so individual lines never re-query the theme.
-///
-/// Both fields are `None` when the color level is ANSI-16 — callers fall
-/// back to foreground-only styling in that case.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct ResolvedDiffBackgrounds {
-    add: Option<Color>,
-    del: Option<Color>,
-}
-
-/// Precomputed render state for diff line styling.
-///
-/// This bundles the terminal-derived theme and color depth plus theme-resolved
-/// diff backgrounds so callers rendering many lines can compute once per render
-/// pass and reuse it across all line calls.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct DiffRenderStyleContext {
-    theme: DiffTheme,
-    color_level: DiffColorLevel,
-    diff_backgrounds: ResolvedDiffBackgrounds,
-}
-
-/// Resolve diff backgrounds for production rendering.
-///
-/// Queries the active syntax theme for `markup.inserted` / `markup.deleted`
-/// (and `diff.*` fallbacks), then delegates to [`resolve_diff_backgrounds_for`].
-fn resolve_diff_backgrounds(
-    theme: DiffTheme,
-    color_level: DiffColorLevel,
-) -> ResolvedDiffBackgrounds {
-    resolve_diff_backgrounds_for(theme, color_level, diff_scope_backgrounds())
-}
-
-/// Snapshot the current terminal environment into a reusable style context.
-///
-/// Queries `diff_theme`, `diff_color_level`, and the active syntax theme's
-/// scope backgrounds once, bundling them into a [`DiffRenderStyleContext`]
-/// that callers thread through every line-rendering call in a single pass.
-///
-/// Call this at the top of each render frame — not per line — so the diff
-/// palette stays consistent within a frame even if the user swaps themes
-/// mid-render (theme picker live preview).
-pub(crate) fn current_diff_render_style_context() -> DiffRenderStyleContext {
-    let theme = diff_theme();
-    let color_level = diff_color_level();
-    let diff_backgrounds = resolve_diff_backgrounds(theme, color_level);
-    DiffRenderStyleContext {
-        theme,
-        color_level,
-        diff_backgrounds,
-    }
-}
-
-/// Core background-resolution logic, kept pure for testability.
-///
-/// Starts from the hardcoded fallback palette and then overrides with theme
-/// scope backgrounds when both (a) the color level is rich enough and (b) the
-/// theme defines a matching scope.  This means the fallback palette is always
-/// the baseline. An explicit terminal-default marker disables that scope's fill.
-fn resolve_diff_backgrounds_for(
-    theme: DiffTheme,
-    color_level: DiffColorLevel,
-    scope_backgrounds: DiffScopeBackgrounds,
-) -> ResolvedDiffBackgrounds {
-    let mut resolved = fallback_diff_backgrounds(theme, color_level);
-    let Some(level) = RichDiffColorLevel::from_diff_color_level(color_level) else {
-        return resolved;
-    };
-
-    for (target, background) in [
-        (&mut resolved.add, scope_backgrounds.inserted),
-        (&mut resolved.del, scope_backgrounds.deleted),
-    ] {
-        match background {
-            Some(DiffScopeBackground::Rgb(rgb)) => {
-                *target = Some(color_from_rgb_for_level(rgb, level))
-            }
-            Some(DiffScopeBackground::TerminalDefault) => *target = None,
-            None => {}
-        }
-    }
-    resolved
-}
-
-/// Hardcoded palette backgrounds, used when the syntax theme provides no
-/// diff-specific scope backgrounds.  Returns empty backgrounds for ANSI-16.
-fn fallback_diff_backgrounds(
-    theme: DiffTheme,
-    color_level: DiffColorLevel,
-) -> ResolvedDiffBackgrounds {
-    match RichDiffColorLevel::from_diff_color_level(color_level) {
-        Some(level) => ResolvedDiffBackgrounds {
-            add: Some(add_line_bg(theme, level)),
-            del: Some(del_line_bg(theme, level)),
-        },
-        None => ResolvedDiffBackgrounds::default(),
-    }
-}
-
-/// Convert an RGB triple to the appropriate ratatui `Color` for the given
-/// rich color level — passthrough for truecolor, quantized for ANSI-256.
-fn color_from_rgb_for_level(rgb: (u8, u8, u8), color_level: RichDiffColorLevel) -> Color {
-    match color_level {
-        RichDiffColorLevel::TrueColor => rgb_color(rgb),
-        RichDiffColorLevel::Ansi256 => quantize_rgb_to_ansi256(rgb),
-    }
-}
-
-/// Find the closest ANSI-256 color (indices 16–255) to `target` using
-/// perceptual distance.
-///
-/// Skips the first 16 entries (system colors) because their actual RGB
-/// values depend on the user's terminal configuration and are unreliable
-/// for distance calculations.
-fn quantize_rgb_to_ansi256(target: (u8, u8, u8)) -> Color {
-    let best_index = XTERM_COLORS
-        .iter()
-        .enumerate()
-        .skip(16)
-        .min_by(|(_, a), (_, b)| {
-            perceptual_distance(**a, target).total_cmp(&perceptual_distance(**b, target))
-        })
-        .map(|(index, _)| index as u8);
-    match best_index {
-        Some(index) => indexed_color(index),
-        None => indexed_color(DARK_256_ADD_LINE_BG_IDX),
-    }
 }
 
 pub struct DiffSummary {
@@ -543,7 +309,6 @@ fn render_change_with_preview(
     lang: Option<&str>,
     preview_lines: Option<usize>,
 ) {
-    let style_context = current_diff_render_style_context();
     match change {
         FileChange::Add { content } => {
             // Pre-highlight the entire file content as a whole.
@@ -562,7 +327,6 @@ fn render_change_with_preview(
                         width,
                         line_number_width,
                         Some(spans),
-                        style_context,
                     ));
                 } else {
                     out.extend(render_wrapped_diff_line(
@@ -572,7 +336,6 @@ fn render_change_with_preview(
                         width,
                         line_number_width,
                         /*syntax_spans*/ None,
-                        style_context,
                     ));
                 }
             }
@@ -593,7 +356,6 @@ fn render_change_with_preview(
                         width,
                         line_number_width,
                         Some(spans),
-                        style_context,
                     ));
                 } else {
                     out.extend(render_wrapped_diff_line(
@@ -603,7 +365,6 @@ fn render_change_with_preview(
                         width,
                         line_number_width,
                         /*syntax_spans*/ None,
-                        style_context,
                     ));
                 }
             }
@@ -659,14 +420,7 @@ fn render_change_with_preview(
                     }
                     if !is_first_hunk {
                         let spacer = format!("{:width$} ", "", width = line_number_width.max(1));
-                        let spacer_span = RtSpan::styled(
-                            spacer,
-                            style_gutter_for(
-                                DiffLineType::Context,
-                                style_context.theme,
-                                style_context.color_level,
-                            ),
-                        );
+                        let spacer_span = RtSpan::styled(spacer, style_gutter());
                         out.push(RtLine::from(vec![spacer_span, "⋮".dim()]).into());
                     }
                     is_first_hunk = false;
@@ -707,7 +461,6 @@ fn render_change_with_preview(
                                         width,
                                         line_number_width,
                                         Some(syn),
-                                        style_context,
                                     ));
                                 } else {
                                     out.extend(render_wrapped_diff_line(
@@ -717,7 +470,6 @@ fn render_change_with_preview(
                                         width,
                                         line_number_width,
                                         /*syntax_spans*/ None,
-                                        style_context,
                                     ));
                                 }
                                 new_ln += 1;
@@ -732,7 +484,6 @@ fn render_change_with_preview(
                                         width,
                                         line_number_width,
                                         Some(syn),
-                                        style_context,
                                     ));
                                 } else {
                                     out.extend(render_wrapped_diff_line(
@@ -742,7 +493,6 @@ fn render_change_with_preview(
                                         width,
                                         line_number_width,
                                         /*syntax_spans*/ None,
-                                        style_context,
                                     ));
                                 }
                                 old_ln += 1;
@@ -762,7 +512,6 @@ fn render_change_with_preview(
                                         width,
                                         line_number_width,
                                         Some(syn),
-                                        style_context,
                                     ));
                                 } else {
                                     out.extend(render_wrapped_diff_line(
@@ -772,7 +521,6 @@ fn render_change_with_preview(
                                         width,
                                         line_number_width,
                                         /*syntax_spans*/ None,
-                                        style_context,
                                     ));
                                 }
                                 old_ln += 1;
@@ -830,18 +578,17 @@ pub(crate) fn calculate_add_remove_from_diff(diff: &str) -> (usize, usize) {
 }
 
 /// Render a single plain-text (non-syntax-highlighted) diff line, wrapped to
-/// `width` columns, using a pre-computed [`DiffRenderStyleContext`].
+/// `width` columns.
 ///
 /// This is the convenience entry point used by the theme picker preview and
 /// any caller that does not have syntax spans.  Delegates to the inner
 /// rendering core with `syntax_spans = None`.
-pub(crate) fn push_wrapped_diff_line_with_style_context(
+pub(crate) fn push_wrapped_diff_line(
     line_number: usize,
     kind: DiffLineType,
     text: &str,
     width: usize,
     line_number_width: usize,
-    style_context: DiffRenderStyleContext,
 ) -> Vec<RtLine<'static>> {
     visible_lines(render_wrapped_diff_line(
         line_number,
@@ -850,25 +597,22 @@ pub(crate) fn push_wrapped_diff_line_with_style_context(
         width,
         line_number_width,
         /*syntax_spans*/ None,
-        style_context,
     ))
 }
 
-/// Render a syntax-highlighted diff line, wrapped to `width` columns, using
-/// a pre-computed [`DiffRenderStyleContext`].
+/// Render a syntax-highlighted diff line, wrapped to `width` columns.
 ///
-/// Like [`push_wrapped_diff_line_with_style_context`] but overlays
-/// `syntax_spans` (from [`highlight_code_to_styled_spans`]) onto the diff
-/// coloring. Syntax foregrounds stay readable against the painted diff surface;
-/// signs and backgrounds distinguish additions and deletions.
-pub(crate) fn push_wrapped_diff_line_with_syntax_and_style_context(
+/// Like [`push_wrapped_diff_line`] but overlays `syntax_spans` (from
+/// [`highlight_code_to_styled_spans`]) onto the diff coloring. Syntax
+/// foregrounds keep full contrast; the sign distinguishes additions and
+/// deletions.
+pub(crate) fn push_wrapped_diff_line_with_syntax(
     line_number: usize,
     kind: DiffLineType,
     text: &str,
     width: usize,
     line_number_width: usize,
     syntax_spans: &[RtSpan<'static>],
-    style_context: DiffRenderStyleContext,
 ) -> Vec<RtLine<'static>> {
     visible_lines(render_wrapped_diff_line(
         line_number,
@@ -877,7 +621,6 @@ pub(crate) fn push_wrapped_diff_line_with_syntax_and_style_context(
         width,
         line_number_width,
         Some(syntax_spans),
-        style_context,
     ))
 }
 
@@ -888,49 +631,26 @@ fn render_wrapped_diff_line(
     width: usize,
     line_number_width: usize,
     syntax_spans: Option<&[RtSpan<'static>]>,
-    style: DiffRenderStyleContext,
 ) -> Vec<HyperlinkLine> {
-    let DiffRenderStyleContext {
-        theme,
-        color_level,
-        diff_backgrounds,
-    } = style;
     let gutter_width = line_number_width.max(/*other*/ 1);
     let (sign, sign_style, content_style) = match kind {
-        DiffLineType::Insert => (
-            '+',
-            style_sign_add(theme, color_level, diff_backgrounds),
-            style_add(theme, color_level, diff_backgrounds),
-        ),
-        DiffLineType::Delete => (
-            '-',
-            style_sign_del(theme, color_level, diff_backgrounds),
-            style_del(theme, color_level, diff_backgrounds),
-        ),
+        DiffLineType::Insert => ('+', style_add(), style_add()),
+        DiffLineType::Delete => ('-', style_del(), style_del()),
         DiffLineType::Context => (' ', style_context(), style_context()),
     };
-    let line_style = style_line_bg_for(kind, diff_backgrounds);
+    // Syntax content keeps its own foreground colours at full contrast; the sign and plain
+    // content carry the green/red palette entry.
     let styled = match syntax_spans {
         Some(spans) => spans
             .iter()
             .map(|span| {
-                let style = span
-                    .style
-                    .fg(crate::style::readable_color_on(
-                        span.style.fg.unwrap_or(Color::Reset),
-                        line_style.bg,
-                    ))
-                    .remove_modifier(Modifier::DIM);
-                RtSpan::styled(span.content.clone().into_owned(), style)
+                RtSpan::styled(
+                    span.content.clone().into_owned(),
+                    span.style.remove_modifier(Modifier::DIM),
+                )
             })
             .collect(),
-        None => vec![RtSpan::styled(
-            text.to_string(),
-            content_style.fg(crate::style::readable_color_on(
-                content_style.fg.unwrap_or(Color::Reset),
-                line_style.bg,
-            )),
-        )],
+        None => vec![RtSpan::styled(text.to_string(), content_style)],
     };
     let source_spans =
         std::iter::once(RtSpan::styled(sign.to_string(), sign_style))
@@ -938,12 +658,9 @@ fn render_wrapped_diff_line(
                 RtSpan::styled(span.content.replace('\t', TAB_REPLACEMENT), span.style)
             }))
             .collect::<Vec<_>>();
-    let mut source = LogicalLineSource::from_line(&RtLine::from(source_spans).style(line_style));
+    let mut source = LogicalLineSource::from_line(&RtLine::from(source_spans));
     source.wrap_policy = LineWrapPolicy::Hard;
-    let mut gutter_style = style_gutter_for(kind, theme, color_level);
-    if line_style.bg.is_none() {
-        gutter_style.bg = None;
-    }
+    let gutter_style = style_gutter();
     let continuation = RtLine::from(RtSpan::styled(
         format!("{:gutter_width$}  ", ""),
         gutter_style,
@@ -975,7 +692,7 @@ fn render_wrapped_diff_line(
             let end = offset + body_len + usize::from(index == 0);
             row_source.range = offset..end;
             offset = end;
-            let mut line = HyperlinkLine::new(RtLine::from(spans).style(line_style));
+            let mut line = HyperlinkLine::new(RtLine::from(spans));
             line.source = Some(row_source);
             line
         })
@@ -1086,93 +803,6 @@ pub(crate) fn line_number_width(max_line_number: usize) -> usize {
     }
 }
 
-/// Testable helper: picks `DiffTheme` from an explicit background sample.
-fn diff_theme_for_bg(bg: Option<(u8, u8, u8)>) -> DiffTheme {
-    if let Some(rgb) = bg
-        && is_light(rgb)
-    {
-        return DiffTheme::Light;
-    }
-    DiffTheme::Dark
-}
-
-/// Probe the terminal's background and return the appropriate diff palette.
-fn diff_theme() -> DiffTheme {
-    diff_theme_for_bg(default_bg())
-}
-
-/// Return the [`DiffColorLevel`] for the current terminal session.
-///
-/// This is the environment-reading adapter: it samples runtime signals
-/// (`supports-color` level, terminal name, `WT_SESSION`, and `FORCE_COLOR`)
-/// and forwards them to [`diff_color_level_for_terminal`].
-///
-/// Keeping env reads in this thin wrapper lets
-/// [`diff_color_level_for_terminal`] stay pure and easy to unit test.
-fn diff_color_level() -> DiffColorLevel {
-    diff_color_level_for_terminal(
-        stdout_color_level(),
-        terminal_info().name,
-        std::env::var_os("WT_SESSION").is_some(),
-        has_force_color_override(),
-    )
-}
-
-/// Returns whether `FORCE_COLOR` is explicitly set.
-fn has_force_color_override() -> bool {
-    std::env::var_os("FORCE_COLOR").is_some()
-}
-
-/// Map a raw [`StdoutColorLevel`] to a [`DiffColorLevel`] using
-/// Windows Terminal-specific truecolor promotion rules.
-///
-/// This helper is intentionally pure (no env access) so tests can validate
-/// the policy table by passing explicit inputs.
-///
-/// Windows Terminal fully supports 24-bit color but the `supports-color`
-/// crate often reports only ANSI-16 there because no `COLORTERM` variable
-/// is set.  We detect Windows Terminal two ways — via `terminal_name`
-/// (parsed from `WT_SESSION` / `TERM_PROGRAM` by `terminal_info()`) and
-/// via the raw `has_wt_session` flag.
-///
-/// These signals are intentionally not equivalent: `terminal_name` is a
-/// derived classification with `TERM_PROGRAM` precedence, so `WT_SESSION`
-/// can be present while `terminal_name` is not `WindowsTerminal`.
-///
-/// When `WT_SESSION` is present, we promote to truecolor unconditionally
-/// unless `FORCE_COLOR` is set. This keeps Windows Terminal rendering rich
-/// by default while preserving explicit `FORCE_COLOR` user intent.
-///
-/// Outside `WT_SESSION`, only ANSI-16 is promoted for identified
-/// `WindowsTerminal` sessions; `Unknown` stays conservative.
-fn diff_color_level_for_terminal(
-    stdout_level: StdoutColorLevel,
-    terminal_name: TerminalName,
-    has_wt_session: bool,
-    has_force_color_override: bool,
-) -> DiffColorLevel {
-    if has_wt_session && !has_force_color_override {
-        return DiffColorLevel::TrueColor;
-    }
-
-    let base = match stdout_level {
-        StdoutColorLevel::TrueColor => DiffColorLevel::TrueColor,
-        StdoutColorLevel::Ansi256 => DiffColorLevel::Ansi256,
-        StdoutColorLevel::Ansi16 | StdoutColorLevel::Unknown => DiffColorLevel::Ansi16,
-    };
-
-    // Outside `WT_SESSION`, keep the existing Windows Terminal promotion for
-    // ANSI-16 sessions that likely support truecolor.
-    if stdout_level == StdoutColorLevel::Ansi16
-        && terminal_name == TerminalName::WindowsTerminal
-        && !has_force_color_override
-    {
-        DiffColorLevel::TrueColor
-    } else {
-        base
-    }
-}
-
 // -- Style helpers ------------------------------------------------------------
 //
 // Each diff line is composed of three visual regions, styled independently:
@@ -1182,183 +812,24 @@ fn diff_color_level_for_terminal(
 //   │ (line #) │ +/-  │  (plain or syntax-highlighted text)      │
 //   └──────────┴──────┴──────────────────────────────────────────┘
 //
-// A fourth, full-width layer — `line_bg` — is applied via `RtLine::style()`
-// so that the background tint extends from the leftmost column to the right
-// edge of the terminal, including any padding beyond the content.
-//
-// On dark terminals, the sign and content share one style (colored fg + tinted
-// bg), and the gutter is simply dimmed.  On light terminals, sign and content
-// are split: the sign gets only a colored foreground (no bg, so the line bg
-// shows through), while content relies on the line bg alone; the gutter gets
-// an opaque, more-saturated background so line numbers stay readable against
-// the pastel line tint.
-
-/// Full-width background applied to the `RtLine` itself (not individual spans).
-/// Context lines intentionally leave the background unset so the terminal
-/// default shows through.
-fn style_line_bg_for(kind: DiffLineType, diff_backgrounds: ResolvedDiffBackgrounds) -> Style {
-    match kind {
-        DiffLineType::Insert => diff_backgrounds
-            .add
-            .map_or_else(Style::default, |bg| Style::default().bg(bg)),
-        DiffLineType::Delete => diff_backgrounds
-            .del
-            .map_or_else(Style::default, |bg| Style::default().bg(bg)),
-        DiffLineType::Context => Style::default(),
-    }
-}
+// No region sets a background and none reads the sampled terminal colours:
+// inserted and deleted signs/plain content use the terminal's ANSI green and
+// red, context keeps the terminal-default foreground, and the gutter is dimmed.
+// Syntax-highlighted content keeps its own foreground colours.
 
 fn style_context() -> Style {
     Style::default()
 }
 
-fn add_line_bg(theme: DiffTheme, color_level: RichDiffColorLevel) -> Color {
-    match (theme, color_level) {
-        (DiffTheme::Dark, RichDiffColorLevel::TrueColor) => rgb_color(DARK_TC_ADD_LINE_BG_RGB),
-        (DiffTheme::Dark, RichDiffColorLevel::Ansi256) => indexed_color(DARK_256_ADD_LINE_BG_IDX),
-        (DiffTheme::Light, RichDiffColorLevel::TrueColor) => rgb_color(LIGHT_TC_ADD_LINE_BG_RGB),
-        (DiffTheme::Light, RichDiffColorLevel::Ansi256) => indexed_color(LIGHT_256_ADD_LINE_BG_IDX),
-    }
+fn style_add() -> Style {
+    Style::default().fg(Color::Green)
 }
 
-fn del_line_bg(theme: DiffTheme, color_level: RichDiffColorLevel) -> Color {
-    match (theme, color_level) {
-        (DiffTheme::Dark, RichDiffColorLevel::TrueColor) => rgb_color(DARK_TC_DEL_LINE_BG_RGB),
-        (DiffTheme::Dark, RichDiffColorLevel::Ansi256) => indexed_color(DARK_256_DEL_LINE_BG_IDX),
-        (DiffTheme::Light, RichDiffColorLevel::TrueColor) => rgb_color(LIGHT_TC_DEL_LINE_BG_RGB),
-        (DiffTheme::Light, RichDiffColorLevel::Ansi256) => indexed_color(LIGHT_256_DEL_LINE_BG_IDX),
-    }
+fn style_del() -> Style {
+    Style::default().fg(Color::Red)
 }
 
-fn light_gutter_fg(color_level: DiffColorLevel) -> Color {
-    match color_level {
-        DiffColorLevel::TrueColor => rgb_color(LIGHT_TC_GUTTER_FG_RGB),
-        DiffColorLevel::Ansi256 => indexed_color(LIGHT_256_GUTTER_FG_IDX),
-        DiffColorLevel::Ansi16 => Color::Black,
-    }
-}
-
-fn light_add_num_bg(color_level: RichDiffColorLevel) -> Color {
-    match color_level {
-        RichDiffColorLevel::TrueColor => rgb_color(LIGHT_TC_ADD_NUM_BG_RGB),
-        RichDiffColorLevel::Ansi256 => indexed_color(LIGHT_256_ADD_NUM_BG_IDX),
-    }
-}
-
-fn light_del_num_bg(color_level: RichDiffColorLevel) -> Color {
-    match color_level {
-        RichDiffColorLevel::TrueColor => rgb_color(LIGHT_TC_DEL_NUM_BG_RGB),
-        RichDiffColorLevel::Ansi256 => indexed_color(LIGHT_256_DEL_NUM_BG_IDX),
-    }
-}
-
-/// Line-number gutter style.  On light backgrounds the gutter has an opaque
-/// tinted background so numbers contrast against the pastel line fill.  On
-/// dark backgrounds a simple `DIM` modifier is sufficient.
-fn style_gutter_for(kind: DiffLineType, theme: DiffTheme, color_level: DiffColorLevel) -> Style {
-    match (
-        theme,
-        kind,
-        RichDiffColorLevel::from_diff_color_level(color_level),
-    ) {
-        (DiffTheme::Light, DiffLineType::Insert, None) => {
-            Style::default().fg(light_gutter_fg(color_level))
-        }
-        (DiffTheme::Light, DiffLineType::Delete, None) => {
-            Style::default().fg(light_gutter_fg(color_level))
-        }
-        (DiffTheme::Light, DiffLineType::Insert, Some(level)) => Style::default()
-            .fg(light_gutter_fg(color_level))
-            .bg(light_add_num_bg(level)),
-        (DiffTheme::Light, DiffLineType::Delete, Some(level)) => Style::default()
-            .fg(light_gutter_fg(color_level))
-            .bg(light_del_num_bg(level)),
-        _ => style_gutter_dim(),
-    }
-}
-
-/// Sign character (`+`) for insert lines.  On dark terminals it inherits the
-/// full content style (green fg + tinted bg).  On light terminals it uses only
-/// a green foreground and lets the line-level bg show through.
-fn style_sign_add(
-    theme: DiffTheme,
-    color_level: DiffColorLevel,
-    diff_backgrounds: ResolvedDiffBackgrounds,
-) -> Style {
-    match theme {
-        DiffTheme::Light => Style::default().fg(Color::Green),
-        DiffTheme::Dark => style_add(theme, color_level, diff_backgrounds),
-    }
-}
-
-/// Sign character (`-`) for delete lines.  Mirror of [`style_sign_add`].
-fn style_sign_del(
-    theme: DiffTheme,
-    color_level: DiffColorLevel,
-    diff_backgrounds: ResolvedDiffBackgrounds,
-) -> Style {
-    match theme {
-        DiffTheme::Light => Style::default().fg(Color::Red),
-        DiffTheme::Dark => style_del(theme, color_level, diff_backgrounds),
-    }
-}
-
-/// Content style for insert lines (plain, non-syntax-highlighted text).
-///
-/// Foreground-only on ANSI-16.  On rich levels, uses the pre-resolved
-/// background from `diff_backgrounds` — which is the theme scope color when
-/// available, or the hardcoded palette otherwise.  Dark themes add an
-/// explicit green foreground for readability over the tinted background;
-/// light themes rely on the default (dark) foreground against the pastel.
-///
-/// When no background is resolved (e.g. a theme that defines no diff
-/// scopes and the fallback palette is somehow empty), the style degrades
-/// to foreground-only so the line is still legible.
-fn style_add(
-    theme: DiffTheme,
-    color_level: DiffColorLevel,
-    diff_backgrounds: ResolvedDiffBackgrounds,
-) -> Style {
-    match (theme, color_level, diff_backgrounds.add) {
-        (_, DiffColorLevel::Ansi16, _) => Style::default().fg(Color::Green),
-        (DiffTheme::Light, DiffColorLevel::TrueColor, Some(bg))
-        | (DiffTheme::Light, DiffColorLevel::Ansi256, Some(bg)) => Style::default().bg(bg),
-        (DiffTheme::Dark, DiffColorLevel::TrueColor, Some(bg))
-        | (DiffTheme::Dark, DiffColorLevel::Ansi256, Some(bg)) => {
-            Style::default().fg(Color::Green).bg(bg)
-        }
-        (DiffTheme::Light, DiffColorLevel::TrueColor, None)
-        | (DiffTheme::Light, DiffColorLevel::Ansi256, None) => Style::default(),
-        (DiffTheme::Dark, DiffColorLevel::TrueColor, None)
-        | (DiffTheme::Dark, DiffColorLevel::Ansi256, None) => Style::default().fg(Color::Green),
-    }
-}
-
-/// Content style for delete lines (plain, non-syntax-highlighted text).
-///
-/// Mirror of [`style_add`] with red foreground and the delete-side
-/// resolved background.
-fn style_del(
-    theme: DiffTheme,
-    color_level: DiffColorLevel,
-    diff_backgrounds: ResolvedDiffBackgrounds,
-) -> Style {
-    match (theme, color_level, diff_backgrounds.del) {
-        (_, DiffColorLevel::Ansi16, _) => Style::default().fg(Color::Red),
-        (DiffTheme::Light, DiffColorLevel::TrueColor, Some(bg))
-        | (DiffTheme::Light, DiffColorLevel::Ansi256, Some(bg)) => Style::default().bg(bg),
-        (DiffTheme::Dark, DiffColorLevel::TrueColor, Some(bg))
-        | (DiffTheme::Dark, DiffColorLevel::Ansi256, Some(bg)) => {
-            Style::default().fg(Color::Red).bg(bg)
-        }
-        (DiffTheme::Light, DiffColorLevel::TrueColor, None)
-        | (DiffTheme::Light, DiffColorLevel::Ansi256, None) => Style::default(),
-        (DiffTheme::Dark, DiffColorLevel::TrueColor, None)
-        | (DiffTheme::Dark, DiffColorLevel::Ansi256, None) => Style::default().fg(Color::Red),
-    }
-}
-
-fn style_gutter_dim() -> Style {
+fn style_gutter() -> Style {
     Style::default().add_modifier(Modifier::DIM)
 }
 
@@ -1375,101 +846,94 @@ mod tests {
     use ratatui::widgets::Wrap;
     use unicode_width::UnicodeWidthChar;
 
-    #[test]
-    fn syntax_colors_follow_the_actual_diff_background() {
-        use ratatui::buffer::Buffer;
-        use ratatui::layout::Rect;
-        use ratatui::widgets::Widget;
-
-        let colors = crate::terminal_probe::DefaultColors {
-            fg: (30, 30, 30),
-            bg: (255, 255, 255),
+    fn rendered_update_diff(width: u16) -> Buffer {
+        let patch = diffy::create_patch("alpha\nbeta\ngamma\n", "alpha\nBETA\ngamma\n").to_string();
+        let change = FileChange::Update {
+            unified_diff: patch,
+            move_path: None,
         };
-        crate::terminal_palette::with_test_default_colors(colors, || {
-            let spans = [
-                RtSpan::from("let value = 1;")
-                    .fg(rgb_color((235, 210, 170)))
-                    .dim(),
-                RtSpan::from(" plain"),
-                RtSpan::from(" reset").fg(Color::Reset),
-            ];
-            let style = DiffRenderStyleContext {
-                theme: DiffTheme::Light,
-                color_level: DiffColorLevel::TrueColor,
-                diff_backgrounds: ResolvedDiffBackgrounds {
-                    add: Some(rgb_color((220, 250, 230))),
-                    del: Some(rgb_color((55, 25, 35))),
-                },
-            };
-            let lines = [DiffLineType::Insert, DiffLineType::Delete]
-                .into_iter()
-                .flat_map(|kind| {
-                    render_wrapped_diff_line(
-                        /*line_number*/ 1,
-                        kind,
-                        "let value = 1; plain reset",
-                        /*width*/ 40,
-                        /*line_number_width*/ 1,
-                        Some(&spans),
-                        style,
-                    )
-                })
-                .map(|line| line.line)
-                .collect::<Vec<_>>();
-            let area = Rect::new(
-                /*x*/ 0, /*y*/ 0, /*width*/ 40, /*height*/ 2,
-            );
-            let mut buffer = Buffer::empty(area);
-            Paragraph::new(lines).render(area, &mut buffer);
-            assert!(!buffer[(3, 0)].modifier.contains(Modifier::DIM));
-            assert!(!buffer[(3, 1)].modifier.contains(Modifier::DIM));
-            assert_ne!(buffer[(3, 0)].fg, buffer[(3, 1)].fg);
-            assert_ne!(buffer[(18, 0)].fg, buffer[(18, 1)].fg);
-            assert_ne!(buffer[(24, 0)].fg, buffer[(24, 1)].fg);
-            assert_snapshot!(format!("{buffer:?}"));
-        });
+        let mut lines = Vec::new();
+        render_change(&change, &mut lines, usize::from(width), /*lang*/ None);
+        let area = Rect::new(
+            /*x*/ 0,
+            /*y*/ 0,
+            width,
+            u16::try_from(lines.len()).expect("diff height"),
+        );
+        let mut buf = Buffer::empty(area);
+        Paragraph::new(visible_lines(lines)).render(area, &mut buf);
+        buf
     }
 
     #[test]
-    fn ansi16_add_style_uses_foreground_only() {
-        let style = style_add(
-            DiffTheme::Dark,
-            DiffColorLevel::Ansi16,
-            fallback_diff_backgrounds(DiffTheme::Dark, DiffColorLevel::Ansi16),
+    fn diff_cells_ignore_the_sampled_terminal_palette() {
+        let day = crate::terminal_probe::DefaultColors {
+            fg: (0x37, 0x60, 0xbf),
+            bg: (0xe1, 0xe2, 0xe7),
+        };
+        let night = crate::terminal_probe::DefaultColors {
+            fg: (0xc0, 0xca, 0xf5),
+            bg: (0x1a, 0x1b, 0x26),
+        };
+        let day_cells =
+            crate::terminal_palette::with_test_default_colors(day, || rendered_update_diff(40));
+        let night_cells =
+            crate::terminal_palette::with_test_default_colors(night, || rendered_update_diff(40));
+
+        assert_eq!(
+            day_cells, night_cells,
+            "diff cells must not depend on the sampled default colours"
         );
-        assert_eq!(style.fg, Some(Color::Green));
-        assert_eq!(style.bg, None);
+        assert!(
+            day_cells
+                .content()
+                .iter()
+                .all(|cell| cell.bg == Color::Reset),
+            "diff cells must not carry a fill that a palette flip would leave stale"
+        );
+        for (symbol, color) in [("+", Color::Green), ("-", Color::Red)] {
+            let sign = day_cells
+                .content()
+                .iter()
+                .find(|cell| cell.symbol() == symbol)
+                .expect("diff sign cell");
+            assert_eq!(sign.fg, color);
+        }
     }
 
     #[test]
-    fn ansi16_del_style_uses_foreground_only() {
-        let style = style_del(
-            DiffTheme::Dark,
-            DiffColorLevel::Ansi16,
-            fallback_diff_backgrounds(DiffTheme::Dark, DiffColorLevel::Ansi16),
-        );
-        assert_eq!(style.fg, Some(Color::Red));
-        assert_eq!(style.bg, None);
+    fn syntax_content_keeps_its_foreground_at_full_contrast() {
+        let themed = crate::terminal_palette::rgb_color((235, 210, 170));
+        let spans = [
+            RtSpan::from("let value = 1;").fg(themed).dim(),
+            RtSpan::from(" plain"),
+            RtSpan::from(" reset").fg(Color::Reset),
+        ];
+        for kind in [DiffLineType::Insert, DiffLineType::Delete] {
+            let line = render_wrapped_diff_line(
+                /*line_number*/ 1,
+                kind,
+                "let value = 1; plain reset",
+                /*width*/ 40,
+                /*line_number_width*/ 1,
+                Some(&spans),
+            )
+            .remove(0)
+            .line;
+            let content = &line.spans[2..];
+
+            assert_eq!(content[0].style.fg, Some(themed));
+            assert_eq!(content[1].style.fg, None);
+            assert_eq!(content[2].style.fg, Some(Color::Reset));
+            for span in &line.spans {
+                assert_eq!(span.style.bg, None);
+            }
+            for span in content {
+                assert!(!span.style.add_modifier.contains(Modifier::DIM));
+            }
+        }
     }
 
-    #[test]
-    fn ansi16_sign_styles_use_foreground_only() {
-        let add_sign = style_sign_add(
-            DiffTheme::Dark,
-            DiffColorLevel::Ansi16,
-            fallback_diff_backgrounds(DiffTheme::Dark, DiffColorLevel::Ansi16),
-        );
-        assert_eq!(add_sign.fg, Some(Color::Green));
-        assert_eq!(add_sign.bg, None);
-
-        let del_sign = style_sign_del(
-            DiffTheme::Dark,
-            DiffColorLevel::Ansi16,
-            fallback_diff_backgrounds(DiffTheme::Dark, DiffColorLevel::Ansi16),
-        );
-        assert_eq!(del_sign.fg, Some(Color::Red));
-        assert_eq!(del_sign.bg, None);
-    }
     fn diff_summary_for_tests(changes: &HashMap<PathBuf, FileChange>) -> Vec<RtLine<'static>> {
         create_diff_summary(changes, &PathBuf::from("/"), /*wrap_cols*/ 80)
     }
@@ -1616,13 +1080,12 @@ mod tests {
         let long_line = "this is a very long line that should wrap across multiple terminal columns and continue";
 
         // Call the wrapping function directly so we can precisely control the width
-        let lines = push_wrapped_diff_line_with_style_context(
+        let lines = push_wrapped_diff_line(
             /*line_number*/ 1,
             DiffLineType::Insert,
             long_line,
             /*width*/ 80,
             line_number_width(/*max_line_number*/ 1),
-            current_diff_render_style_context(),
         );
 
         // Render into a small terminal to capture the visual layout
@@ -1883,7 +1346,6 @@ mod tests {
             /*width*/ 80,
             line_number_width(/*max_line_number*/ 1),
             Some(spans),
-            current_diff_render_style_context(),
         );
 
         assert!(
@@ -1895,7 +1357,7 @@ mod tests {
         for line in &lines {
             let source = line.source.as_ref().expect("diff source");
             let restored = source.styled_range(source.range.clone());
-            let visible = RtLine::from(line.line.spans[1..].to_vec()).style(line.line.style);
+            let visible = RtLine::from(line.line.spans[1..].to_vec());
             let area = Rect::new(
                 /*x*/ 0,
                 /*y*/ 0,
@@ -1938,35 +1400,19 @@ mod tests {
 
     #[test]
     fn ui_snapshot_ansi16_insert_delete_no_background() {
-        let mut lines = push_wrapped_diff_line_with_style_context(
+        let mut lines = push_wrapped_diff_line(
             /*line_number*/ 1,
             DiffLineType::Insert,
             "added in ansi16 mode",
             /*width*/ 80,
             line_number_width(/*max_line_number*/ 2),
-            DiffRenderStyleContext {
-                theme: DiffTheme::Dark,
-                color_level: DiffColorLevel::Ansi16,
-                diff_backgrounds: fallback_diff_backgrounds(
-                    DiffTheme::Dark,
-                    DiffColorLevel::Ansi16,
-                ),
-            },
         );
-        lines.extend(push_wrapped_diff_line_with_style_context(
+        lines.extend(push_wrapped_diff_line(
             /*line_number*/ 2,
             DiffLineType::Delete,
             "deleted in ansi16 mode",
             /*width*/ 80,
             line_number_width(/*max_line_number*/ 2),
-            DiffRenderStyleContext {
-                theme: DiffTheme::Dark,
-                color_level: DiffColorLevel::Ansi16,
-                diff_backgrounds: fallback_diff_backgrounds(
-                    DiffTheme::Dark,
-                    DiffColorLevel::Ansi16,
-                ),
-            },
         ));
 
         snapshot_lines(
@@ -1974,375 +1420,6 @@ mod tests {
             lines,
             /*width*/ 40,
             /*height*/ 4,
-        );
-    }
-
-    #[test]
-    fn truecolor_dark_theme_uses_configured_backgrounds() {
-        assert_eq!(
-            style_line_bg_for(
-                DiffLineType::Insert,
-                fallback_diff_backgrounds(DiffTheme::Dark, DiffColorLevel::TrueColor)
-            ),
-            Style::default().bg(rgb_color(DARK_TC_ADD_LINE_BG_RGB))
-        );
-        assert_eq!(
-            style_line_bg_for(
-                DiffLineType::Delete,
-                fallback_diff_backgrounds(DiffTheme::Dark, DiffColorLevel::TrueColor)
-            ),
-            Style::default().bg(rgb_color(DARK_TC_DEL_LINE_BG_RGB))
-        );
-        assert_eq!(
-            style_gutter_for(
-                DiffLineType::Insert,
-                DiffTheme::Dark,
-                DiffColorLevel::TrueColor
-            ),
-            style_gutter_dim()
-        );
-        assert_eq!(
-            style_gutter_for(
-                DiffLineType::Delete,
-                DiffTheme::Dark,
-                DiffColorLevel::TrueColor
-            ),
-            style_gutter_dim()
-        );
-    }
-
-    #[test]
-    fn ansi256_dark_theme_uses_distinct_add_and_delete_backgrounds() {
-        assert_eq!(
-            style_line_bg_for(
-                DiffLineType::Insert,
-                fallback_diff_backgrounds(DiffTheme::Dark, DiffColorLevel::Ansi256)
-            ),
-            Style::default().bg(indexed_color(DARK_256_ADD_LINE_BG_IDX))
-        );
-        assert_eq!(
-            style_line_bg_for(
-                DiffLineType::Delete,
-                fallback_diff_backgrounds(DiffTheme::Dark, DiffColorLevel::Ansi256)
-            ),
-            Style::default().bg(indexed_color(DARK_256_DEL_LINE_BG_IDX))
-        );
-        assert_ne!(
-            style_line_bg_for(
-                DiffLineType::Insert,
-                fallback_diff_backgrounds(DiffTheme::Dark, DiffColorLevel::Ansi256)
-            ),
-            style_line_bg_for(
-                DiffLineType::Delete,
-                fallback_diff_backgrounds(DiffTheme::Dark, DiffColorLevel::Ansi256)
-            ),
-            "256-color mode should keep add/delete backgrounds distinct"
-        );
-    }
-
-    #[test]
-    fn theme_scope_backgrounds_override_truecolor_fallback_when_available() {
-        let backgrounds = resolve_diff_backgrounds_for(
-            DiffTheme::Dark,
-            DiffColorLevel::TrueColor,
-            DiffScopeBackgrounds {
-                inserted: Some(DiffScopeBackground::Rgb((1, 2, 3))),
-                deleted: Some(DiffScopeBackground::Rgb((4, 5, 6))),
-            },
-        );
-        assert_eq!(
-            style_line_bg_for(DiffLineType::Insert, backgrounds),
-            Style::default().bg(rgb_color((1, 2, 3)))
-        );
-        assert_eq!(
-            style_line_bg_for(DiffLineType::Delete, backgrounds),
-            Style::default().bg(rgb_color((4, 5, 6)))
-        );
-    }
-
-    #[test]
-    fn explicit_default_scope_disables_only_its_diff_fill() {
-        for theme in [DiffTheme::Light, DiffTheme::Dark] {
-            for color_level in [
-                DiffColorLevel::TrueColor,
-                DiffColorLevel::Ansi256,
-                DiffColorLevel::Ansi16,
-            ] {
-                let backgrounds = resolve_diff_backgrounds_for(
-                    theme,
-                    color_level,
-                    DiffScopeBackgrounds {
-                        inserted: Some(DiffScopeBackground::TerminalDefault),
-                        deleted: None,
-                    },
-                );
-                assert_eq!(
-                    style_line_bg_for(DiffLineType::Insert, backgrounds),
-                    Style::default()
-                );
-                assert_eq!(
-                    style_line_bg_for(DiffLineType::Delete, backgrounds),
-                    style_line_bg_for(
-                        DiffLineType::Delete,
-                        fallback_diff_backgrounds(theme, color_level)
-                    )
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn theme_scope_backgrounds_quantize_to_ansi256() {
-        let backgrounds = resolve_diff_backgrounds_for(
-            DiffTheme::Dark,
-            DiffColorLevel::Ansi256,
-            DiffScopeBackgrounds {
-                inserted: Some(DiffScopeBackground::Rgb((0, 95, 0))),
-                deleted: None,
-            },
-        );
-        assert_eq!(
-            style_line_bg_for(DiffLineType::Insert, backgrounds),
-            Style::default().bg(indexed_color(/*index*/ 22))
-        );
-        assert_eq!(
-            style_line_bg_for(DiffLineType::Delete, backgrounds),
-            Style::default().bg(indexed_color(DARK_256_DEL_LINE_BG_IDX))
-        );
-    }
-
-    #[test]
-    fn ui_snapshot_theme_scope_background_resolution() {
-        let backgrounds = resolve_diff_backgrounds_for(
-            DiffTheme::Dark,
-            DiffColorLevel::TrueColor,
-            DiffScopeBackgrounds {
-                inserted: Some(DiffScopeBackground::Rgb((12, 34, 56))),
-                deleted: None,
-            },
-        );
-        let snapshot = format!(
-            "insert={:?}\ndelete={:?}",
-            style_line_bg_for(DiffLineType::Insert, backgrounds).bg,
-            style_line_bg_for(DiffLineType::Delete, backgrounds).bg,
-        );
-        assert_snapshot!("theme_scope_background_resolution", snapshot);
-    }
-
-    #[test]
-    fn ansi16_disables_line_and_gutter_backgrounds() {
-        assert_eq!(
-            style_line_bg_for(
-                DiffLineType::Insert,
-                fallback_diff_backgrounds(DiffTheme::Dark, DiffColorLevel::Ansi16)
-            ),
-            Style::default()
-        );
-        assert_eq!(
-            style_line_bg_for(
-                DiffLineType::Delete,
-                fallback_diff_backgrounds(DiffTheme::Light, DiffColorLevel::Ansi16)
-            ),
-            Style::default()
-        );
-        assert_eq!(
-            style_gutter_for(
-                DiffLineType::Insert,
-                DiffTheme::Light,
-                DiffColorLevel::Ansi16
-            ),
-            Style::default().fg(Color::Black)
-        );
-        assert_eq!(
-            style_gutter_for(
-                DiffLineType::Delete,
-                DiffTheme::Light,
-                DiffColorLevel::Ansi16
-            ),
-            Style::default().fg(Color::Black)
-        );
-        let themed_backgrounds = resolve_diff_backgrounds_for(
-            DiffTheme::Light,
-            DiffColorLevel::Ansi16,
-            DiffScopeBackgrounds {
-                inserted: Some(DiffScopeBackground::Rgb((8, 9, 10))),
-                deleted: Some(DiffScopeBackground::Rgb((11, 12, 13))),
-            },
-        );
-        assert_eq!(
-            style_line_bg_for(DiffLineType::Insert, themed_backgrounds),
-            Style::default()
-        );
-        assert_eq!(
-            style_line_bg_for(DiffLineType::Delete, themed_backgrounds),
-            Style::default()
-        );
-    }
-
-    #[test]
-    fn light_truecolor_theme_uses_readable_gutter_and_line_backgrounds() {
-        assert_eq!(
-            style_line_bg_for(
-                DiffLineType::Insert,
-                fallback_diff_backgrounds(DiffTheme::Light, DiffColorLevel::TrueColor)
-            ),
-            Style::default().bg(rgb_color(LIGHT_TC_ADD_LINE_BG_RGB))
-        );
-        assert_eq!(
-            style_line_bg_for(
-                DiffLineType::Delete,
-                fallback_diff_backgrounds(DiffTheme::Light, DiffColorLevel::TrueColor)
-            ),
-            Style::default().bg(rgb_color(LIGHT_TC_DEL_LINE_BG_RGB))
-        );
-        assert_eq!(
-            style_gutter_for(
-                DiffLineType::Insert,
-                DiffTheme::Light,
-                DiffColorLevel::TrueColor
-            ),
-            Style::default()
-                .fg(rgb_color(LIGHT_TC_GUTTER_FG_RGB))
-                .bg(rgb_color(LIGHT_TC_ADD_NUM_BG_RGB))
-        );
-        assert_eq!(
-            style_gutter_for(
-                DiffLineType::Delete,
-                DiffTheme::Light,
-                DiffColorLevel::TrueColor
-            ),
-            Style::default()
-                .fg(rgb_color(LIGHT_TC_GUTTER_FG_RGB))
-                .bg(rgb_color(LIGHT_TC_DEL_NUM_BG_RGB))
-        );
-    }
-
-    #[test]
-    fn light_theme_wrapped_lines_keep_number_gutter_contrast() {
-        let lines = push_wrapped_diff_line_with_style_context(
-            /*line_number*/ 12,
-            DiffLineType::Insert,
-            "abcdefghij",
-            /*width*/ 8,
-            line_number_width(/*max_line_number*/ 12),
-            DiffRenderStyleContext {
-                theme: DiffTheme::Light,
-                color_level: DiffColorLevel::TrueColor,
-                diff_backgrounds: fallback_diff_backgrounds(
-                    DiffTheme::Light,
-                    DiffColorLevel::TrueColor,
-                ),
-            },
-        );
-
-        assert!(
-            lines.len() > 1,
-            "expected wrapped output for gutter style verification"
-        );
-        assert_eq!(
-            lines[0].spans[0].style,
-            Style::default()
-                .fg(rgb_color(LIGHT_TC_GUTTER_FG_RGB))
-                .bg(rgb_color(LIGHT_TC_ADD_NUM_BG_RGB))
-        );
-        assert_eq!(
-            lines[1].spans[0].style,
-            Style::default()
-                .fg(rgb_color(LIGHT_TC_GUTTER_FG_RGB))
-                .bg(rgb_color(LIGHT_TC_ADD_NUM_BG_RGB))
-        );
-        assert_eq!(lines[0].style.bg, Some(rgb_color(LIGHT_TC_ADD_LINE_BG_RGB)));
-        assert_eq!(lines[1].style.bg, Some(rgb_color(LIGHT_TC_ADD_LINE_BG_RGB)));
-    }
-
-    #[test]
-    fn windows_terminal_promotes_ansi16_to_truecolor_for_diffs() {
-        assert_eq!(
-            diff_color_level_for_terminal(
-                StdoutColorLevel::Ansi16,
-                TerminalName::WindowsTerminal,
-                /*has_wt_session*/ false,
-                /*has_force_color_override*/ false,
-            ),
-            DiffColorLevel::TrueColor
-        );
-    }
-
-    #[test]
-    fn wt_session_promotes_ansi16_to_truecolor_for_diffs() {
-        assert_eq!(
-            diff_color_level_for_terminal(
-                StdoutColorLevel::Ansi16,
-                TerminalName::Unknown,
-                /*has_wt_session*/ true,
-                /*has_force_color_override*/ false,
-            ),
-            DiffColorLevel::TrueColor
-        );
-    }
-
-    #[test]
-    fn non_windows_terminal_keeps_ansi16_diff_palette() {
-        assert_eq!(
-            diff_color_level_for_terminal(
-                StdoutColorLevel::Ansi16,
-                TerminalName::WezTerm,
-                /*has_wt_session*/ false,
-                /*has_force_color_override*/ false,
-            ),
-            DiffColorLevel::Ansi16
-        );
-    }
-
-    #[test]
-    fn wt_session_promotes_unknown_color_level_to_truecolor() {
-        assert_eq!(
-            diff_color_level_for_terminal(
-                StdoutColorLevel::Unknown,
-                TerminalName::WindowsTerminal,
-                /*has_wt_session*/ true,
-                /*has_force_color_override*/ false,
-            ),
-            DiffColorLevel::TrueColor
-        );
-    }
-
-    #[test]
-    fn non_wt_windows_terminal_keeps_unknown_color_level_conservative() {
-        assert_eq!(
-            diff_color_level_for_terminal(
-                StdoutColorLevel::Unknown,
-                TerminalName::WindowsTerminal,
-                /*has_wt_session*/ false,
-                /*has_force_color_override*/ false,
-            ),
-            DiffColorLevel::Ansi16
-        );
-    }
-
-    #[test]
-    fn explicit_force_override_keeps_ansi16_on_windows_terminal() {
-        assert_eq!(
-            diff_color_level_for_terminal(
-                StdoutColorLevel::Ansi16,
-                TerminalName::WindowsTerminal,
-                /*has_wt_session*/ false,
-                /*has_force_color_override*/ true,
-            ),
-            DiffColorLevel::Ansi16
-        );
-    }
-
-    #[test]
-    fn explicit_force_override_keeps_ansi256_on_windows_terminal() {
-        assert_eq!(
-            diff_color_level_for_terminal(
-                StdoutColorLevel::Ansi256,
-                TerminalName::WindowsTerminal,
-                /*has_wt_session*/ true,
-                /*has_force_color_override*/ true,
-            ),
-            DiffColorLevel::Ansi256
         );
     }
 
@@ -2591,13 +1668,12 @@ mod tests {
     #[test]
     fn fallback_wrapping_uses_display_width_for_tabs_and_wide_chars() {
         let width = 8;
-        let lines = push_wrapped_diff_line_with_style_context(
+        let lines = push_wrapped_diff_line(
             /*line_number*/ 1,
             DiffLineType::Insert,
             "abcd\t界🙂",
             width,
             line_number_width(/*max_line_number*/ 1),
-            current_diff_render_style_context(),
         );
 
         assert!(lines.len() >= 2, "expected wrapped output, got {lines:?}");

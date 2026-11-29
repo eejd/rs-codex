@@ -851,9 +851,9 @@ mod tests {
                 }
                 insta::assert_snapshot!(snapshots.join("\n"), @"
                 PreWrap: › hello from voice
-                marker: Idx(1), text: Rgb(238, 238, 238), background: Rgb(68, 68, 68)
+                marker: Idx(1), text: Default, background: Default
                 Terminal: › hello from voice
-                marker: Idx(1), text: Rgb(238, 238, 238), background: Rgb(68, 68, 68)
+                marker: Idx(1), text: Default, background: Default
                 ");
             },
         );
@@ -945,7 +945,7 @@ mod tests {
             let screen = backend.vt100().screen();
             let plain = screen.cell(/*row*/ 0, /*col*/ 2).unwrap();
             let code = screen.cell(/*row*/ 0, /*col*/ 6).unwrap();
-            assert_eq!(plain.fgcolor(), vt100::Color::Rgb(238, 238, 238));
+            assert_eq!(plain.fgcolor(), vt100::Color::Default);
             assert_ne!(code.fgcolor(), plain.fgcolor());
         });
     }

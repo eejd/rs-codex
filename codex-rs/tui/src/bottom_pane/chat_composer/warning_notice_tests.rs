@@ -68,7 +68,7 @@ fn warning_notice_styles() {
 }
 
 #[test]
-fn light_warning_notice_clears_inherited_dimming() {
+fn warning_count_clears_inherited_dimming() {
     crate::terminal_palette::with_test_default_colors(
         crate::terminal_probe::DefaultColors {
             fg: (30, 30, 30),
@@ -84,11 +84,7 @@ fn light_warning_notice_clears_inherited_dimming() {
             composer
                 .warning_notice(/*count*/ 3, area.width)
                 .render(area, &mut buffer);
-            for cell in &buffer.content {
-                if !cell.symbol().trim().is_empty() {
-                    assert!(!cell.modifier.contains(Modifier::DIM));
-                }
-            }
+            assert!(!buffer[(2, 0)].modifier.contains(Modifier::DIM));
             assert_eq!(buffer[(2, 0)].symbol(), "3");
             assert_eq!(
                 buffer[(2, 0)].fg,

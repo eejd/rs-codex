@@ -275,21 +275,7 @@ impl From<ShortcutHint> for Span<'static> {
 }
 
 fn key_hint_style() -> Style {
-    let preferred = match (
-        crate::terminal_palette::default_fg(),
-        crate::terminal_palette::default_bg(),
-    ) {
-        (Some(fg), Some(bg)) if crate::color::is_light(bg) => {
-            crate::terminal_palette::rgb_color(crate::color::blend(fg, bg, /*alpha*/ 0.85))
-        }
-        _ => Color::Reset,
-    };
-    Style::default()
-        .fg(crate::style::readable_color_on(
-            preferred, /*background*/ None,
-        ))
-        .bold()
-        .not_dim()
+    Style::default().fg(Color::Reset).bold().not_dim()
 }
 
 /// Emphasize the complete key label, including chords, alternatives, and literal punctuation.

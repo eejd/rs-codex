@@ -30,16 +30,11 @@ fn modifier_combinations_stay_compact_inside_chords() {
 }
 
 #[test]
-fn hint_cells_remain_readable_across_terminal_palettes() {
-    for (name, fg, bg, key_rgb) in [
-        ("light", (32, 32, 32), (255, 255, 255), (65, 65, 65)),
-        ("dark", (240, 240, 240), (18, 20, 30), (240, 240, 240)),
-        (
-            "low contrast",
-            (255, 255, 255),
-            (255, 255, 255),
-            (118, 118, 118),
-        ),
+fn hint_cells_use_terminal_default_colours_across_terminal_palettes() {
+    for (name, fg, bg) in [
+        ("light", (32, 32, 32), (255, 255, 255)),
+        ("dark", (240, 240, 240), (18, 20, 30)),
+        ("low contrast", (255, 255, 255), (255, 255, 255)),
     ] {
         crate::terminal_palette::with_test_default_colors(
             crate::terminal_probe::DefaultColors { fg, bg },
@@ -69,13 +64,15 @@ fn hint_cells_remain_readable_across_terminal_palettes() {
                         .iter()
                         .map(|cell| (cell.fg, cell.modifier))
                         .collect::<Vec<_>>(),
-                    vec![(crate::terminal_palette::rgb_color(key_rgb), Modifier::BOLD); keys.len()],
+                    vec![(Color::Reset, Modifier::BOLD); keys.len()],
                     "{name}"
                 );
-                assert!(
+                assert_eq!(
                     cells[keys.len()..]
                         .iter()
-                        .all(|cell| cell.modifier == Modifier::empty()),
+                        .map(|cell| (cell.fg, cell.modifier))
+                        .collect::<Vec<_>>(),
+                    vec![(Color::Reset, Modifier::DIM); width - keys.len()],
                     "{name}"
                 );
             },

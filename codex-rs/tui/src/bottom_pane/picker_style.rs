@@ -1,6 +1,7 @@
 //! Shared visual tokens and overflow hints for the picker component.
 //!
-//! Resolve RGB colors when rendering so terminal palette fallbacks stay effective.
+//! Every style is a terminal palette entry or an attribute, never a colour derived from the
+//! sampled default foreground/background, so a light/dark flip cannot leave it stale.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -10,10 +11,6 @@ use ratatui::text::Line;
 use ratatui::widgets::Widget;
 
 use super::selection_popup_common::RenderedRows;
-use crate::color::is_light;
-pub(crate) use crate::style::selection_style;
-use crate::terminal_palette::best_color;
-use crate::terminal_palette::default_bg;
 use ratatui::style::Color;
 
 /// The shared picker can blend into the transcript or form a shaded browser panel.
@@ -24,30 +21,20 @@ pub(crate) enum PickerSurface {
     Panel,
 }
 
+/// Selected picker rows use the ANSI accent in bold on the terminal-default background, so a
+/// light/dark flip cannot strand a fill behind them.
+pub(crate) fn selection_style() -> Style {
+    crate::style::accent_style().bg(Color::Reset).not_dim()
+}
+
+/// Active tab: bold and underlined in the terminal-default colours, with no sampled fill.
 pub(crate) fn active_tab_style() -> Style {
-    let fallback = Style::default()
+    Style::default()
         .fg(Color::Reset)
         .bg(Color::Reset)
         .bold()
         .not_dim()
-        .underlined();
-    let Some(background) = default_bg() else {
-        return fallback;
-    };
-    let fill = best_color(if is_light(background) {
-        (220, 220, 220)
-    } else {
-        (76, 76, 76)
-    });
-    if fill == Color::Reset {
-        return fallback;
-    }
-    Style::default()
-        .fg(crate::style::readable_color_on(Color::Reset, Some(fill)))
-        .bg(fill)
-        .bold()
-        .not_dim()
-        .not_underlined()
+        .underlined()
 }
 
 /// Draw overflow hints against the background already painted beneath each cell.
@@ -61,7 +48,7 @@ pub(super) fn render_scroll_indicators(area: Rect, buf: &mut Buffer, rendered: R
     ] {
         if visible {
             Line::from(symbol)
-                .fg(crate::style::accent_color_on(Some(buf[(area.x, y)].bg)))
+                .fg(crate::style::accent_color())
                 .render(Rect::new(area.x, y, /*width*/ 1, /*height*/ 1), buf);
         }
     }

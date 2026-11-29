@@ -46,7 +46,7 @@ fn filled_tabs_window_around_active_tab() {
                     .iter()
                     .filter(|cell| cell.bg == active_tab_style().bg.unwrap())
                     .map(|cell| {
-                        assert_eq!(cell.modifier, Modifier::BOLD);
+                        assert_eq!(cell.modifier, Modifier::BOLD | Modifier::UNDERLINED);
                         cell.symbol()
                     })
                     .collect::<String>();

@@ -601,15 +601,17 @@ fn named_choices_share_selection_while_other_keeps_its_inline_cursor() {
                     .iter()
                     .find(|cell| cell.symbol() == "N")
                     .unwrap();
-                assert_eq!(cell.bg, crate::bottom_pane::selection_style().bg.unwrap());
+                // The selected row is bold on the terminal default; emphasis keeps its own hue.
+                assert_eq!(cell.bg, ratatui::style::Color::Reset);
+                assert!(cell.modifier.contains(Modifier::BOLD));
                 assert!(cell.modifier.contains(Modifier::ITALIC));
                 editor.select_option(/*index*/ 1);
                 let buffer = render_editor(&editor, width, /*height*/ 16);
                 let cursor = editor.cursor_pos(buffer.area).unwrap();
                 assert_eq!(buffer[cursor].symbol(), "O");
                 assert_ne!(
-                    buffer[cursor].bg,
-                    crate::bottom_pane::selection_style().bg.unwrap()
+                    buffer[cursor].fg,
+                    crate::bottom_pane::selection_style().fg.unwrap()
                 );
             }
         },

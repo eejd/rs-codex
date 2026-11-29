@@ -89,23 +89,21 @@ fn search_match_separates_user_prompts_only_while_visible() {
                 .iter()
                 .position(|row| row.contains("› needle second"))
                 .unwrap();
-            let background = buffer[(area.width - 1, first as u16)].bg;
-            assert_ne!(background, ratatui::style::Color::Reset);
+            // User prompts sit on the terminal default, so separation is the blank row alone.
+            assert!(
+                buffer
+                    .content
+                    .iter()
+                    .all(|cell| cell.bg == ratatui::style::Color::Reset)
+            );
             let joined = (first..=second)
-                .map(|row| {
-                    let marker = if buffer[(area.width - 1, row as u16)].bg == background {
-                        '#'
-                    } else {
-                        '.'
-                    };
-                    format!("{marker}|{}|", rows[row])
-                })
+                .map(|row| format!("|{}|", rows[row]))
                 .collect::<Vec<_>>()
                 .join("\n");
             insta::assert_snapshot!(joined, @r"
-            #|› first|
-            #||
-            #|› needle second|
+            |› first|
+            ||
+            |› needle second|
             ");
         },
     );

@@ -120,10 +120,6 @@ impl<'a, Id: Copy + Eq> TabStrip<'a, Id> {
                 .not_reversed(),
         };
         let rest = style(TabState::Absent).patch(crate::style::user_message_style());
-        let rest = rest.fg(crate::style::readable_color_on(
-            rest.fg.unwrap_or(Color::Reset),
-            rest.bg,
-        ));
         let hover = crate::style::hover_style(style(TabState::Absent).fg(Color::Reset));
         let selected_style = match selected_state {
             TabState::Active => style(selected_state),

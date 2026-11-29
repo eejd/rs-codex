@@ -7,7 +7,6 @@ use ratatui::text::Span;
 
 use super::status_line_setup::StatusLineItem;
 use crate::render::highlight::foreground_style_for_scopes;
-use crate::style::readable_color_on;
 use crate::style::secondary_text_style;
 use crate::terminal_hyperlinks::HyperlinkLine;
 use crate::terminal_palette::StdoutColorLevel;
@@ -163,17 +162,17 @@ where
         } else {
             secondary_text_style()
         };
-        let style = if use_theme_colors {
-            let foreground = style.fg.unwrap_or(Color::Reset);
-            if effective_stdout_color_level() == StdoutColorLevel::Ansi16
-                && matches!(foreground, Color::Rgb(..) | Color::Indexed(16..))
-            {
-                style.fg(StatusLineAccent::for_item(item).fallback_color())
-            } else {
-                style.fg(readable_color_on(foreground, /*background*/ None))
+        let foreground = style.fg.unwrap_or(Color::Reset);
+        let needs_palette_entry = matches!(foreground, Color::Rgb(..) | Color::Indexed(16..));
+        let style = match effective_stdout_color_level() {
+            // Without colour support the terminal can only show its own foreground.
+            StdoutColorLevel::Unknown if use_theme_colors && needs_palette_entry => {
+                style.fg(Color::Reset)
             }
-        } else {
-            style
+            StdoutColorLevel::Ansi16 if use_theme_colors && needs_palette_entry => {
+                style.fg(StatusLineAccent::for_item(item).fallback_color())
+            }
+            _ => style,
         };
         if item == StatusLineItem::PullRequestNumber {
             line.push_span(Span::styled(text, style.underlined()), pull_request_url);
@@ -342,10 +341,7 @@ mod tests {
 
             assert_eq!(
                 line.spans[0].style.fg,
-                Some(readable_color_on(
-                    Color::Rgb(228, 11, 11),
-                    /*background*/ None
-                ))
+                Some(crate::terminal_palette::rgb_color((228, 11, 11)))
             );
             assert!(!line.spans[0].style.add_modifier.contains(Modifier::DIM));
         });
@@ -402,46 +398,54 @@ mod tests {
     }
 
     #[test]
-    fn light_status_line_corrects_pale_custom_theme_colors() {
+    fn status_line_theme_colors_ignore_the_sampled_terminal_palette() {
         use ratatui::buffer::Buffer;
         use ratatui::layout::Rect;
         use ratatui::widgets::Widget;
 
-        let colors = crate::terminal_probe::DefaultColors {
-            fg: (30, 30, 30),
-            bg: (255, 255, 255),
+        let render = |colors| {
+            crate::terminal_palette::with_test_default_colors(colors, || {
+                let line = status_line_from_segments_with_resolver(
+                    [
+                        (StatusLineItem::ModelName, "gpt-5".to_string()),
+                        (StatusLineItem::CurrentDir, "~/code".to_string()),
+                        (
+                            StatusLineItem::Permissions,
+                            "Custom permissions".to_string(),
+                        ),
+                    ],
+                    /*use_theme_colors*/ true,
+                    /*thread_id*/ None,
+                    /*pull_request_url*/ None,
+                    |accent| {
+                        let rgb = match accent {
+                            StatusLineAccent::Model => (240, 210, 160),
+                            StatusLineAccent::Path => (190, 230, 180),
+                            _ => (215, 180, 240),
+                        };
+                        Some(Style::default().fg(crate::terminal_palette::rgb_color(rgb)))
+                    },
+                )
+                .expect("status line")
+                .line;
+                let area = Rect::new(
+                    /*x*/ 0, /*y*/ 0, /*width*/ 42, /*height*/ 1,
+                );
+                let mut buffer = Buffer::empty(area);
+                line.render(area, &mut buffer);
+                buffer
+            })
         };
-        crate::terminal_palette::with_test_default_colors(colors, || {
-            let line = status_line_from_segments_with_resolver(
-                [
-                    (StatusLineItem::ModelName, "gpt-5".to_string()),
-                    (StatusLineItem::CurrentDir, "~/code".to_string()),
-                    (
-                        StatusLineItem::Permissions,
-                        "Custom permissions".to_string(),
-                    ),
-                ],
-                /*use_theme_colors*/ true,
-                /*thread_id*/ None,
-                /*pull_request_url*/ None,
-                |accent| {
-                    let rgb = match accent {
-                        StatusLineAccent::Model => (240, 210, 160),
-                        StatusLineAccent::Path => (190, 230, 180),
-                        _ => (215, 180, 240),
-                    };
-                    Some(Style::default().fg(crate::terminal_palette::rgb_color(rgb)))
-                },
-            )
-            .expect("status line")
-            .line;
-            let area = Rect::new(
-                /*x*/ 0, /*y*/ 0, /*width*/ 42, /*height*/ 1,
-            );
-            let mut buffer = Buffer::empty(area);
-            line.render(area, &mut buffer);
-            insta::assert_snapshot!(format!("{buffer:?}"));
+        let day = render(crate::terminal_probe::DefaultColors {
+            fg: (0x37, 0x60, 0xbf),
+            bg: (0xe1, 0xe2, 0xe7),
         });
+        let night = render(crate::terminal_probe::DefaultColors {
+            fg: (0xc0, 0xca, 0xf5),
+            bg: (0x1a, 0x1b, 0x26),
+        });
+        assert_eq!(day, night);
+        insta::assert_snapshot!(format!("{day:?}"));
     }
 
     #[test]
@@ -511,9 +515,9 @@ mod tests {
                 ],
                 styles: [
                     x: 0, y: 0, fg: Cyan, bg: Reset, underline: Reset, modifier: NONE,
-                    x: 5, y: 0, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+                    x: 5, y: 0, fg: Reset, bg: Reset, underline: Reset, modifier: DIM,
                     x: 8, y: 0, fg: Green, bg: Reset, underline: Reset, modifier: NONE,
-                    x: 14, y: 0, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+                    x: 14, y: 0, fg: Reset, bg: Reset, underline: Reset, modifier: DIM,
                     x: 17, y: 0, fg: Green, bg: Reset, underline: Reset, modifier: NONE,
                     x: 27, y: 0, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
                 ]

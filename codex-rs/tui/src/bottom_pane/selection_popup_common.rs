@@ -248,14 +248,12 @@ fn apply_row_state_style(
                     return;
                 };
                 let secondary = span.style.add_modifier.contains(Modifier::DIM);
-                let foreground = span.style.fg.or(selected.fg).unwrap_or_default();
                 span.style = selected.patch(span.style).not_dim();
                 span.style.bg = selected.bg;
                 if selected.add_modifier.contains(Modifier::REVERSED) {
                     span.style.fg = selected.fg;
                     span.style = span.style.reversed();
                 } else {
-                    span.style.fg = Some(crate::style::readable_color_on(foreground, selected.bg));
                     span.style = span.style.not_reversed();
                 }
                 if secondary {
@@ -1106,5 +1104,59 @@ mod tests {
         let expected = accent_style();
         assert_eq!(style.fg, expected.fg);
         assert!(style.add_modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn menu_surface_and_selection_ignore_the_sampled_terminal_palette() {
+        let rows = vec![
+            GenericDisplayRow {
+                name: "selected".to_string(),
+                ..Default::default()
+            },
+            GenericDisplayRow {
+                name: "other".to_string(),
+                ..Default::default()
+            },
+        ];
+        let state = ScrollState {
+            selected_idx: Some(0),
+            ..Default::default()
+        };
+        let area = Rect::new(0, 0, 24, 6);
+        let render = |colors| {
+            crate::terminal_palette::with_test_default_colors(colors, || {
+                let mut buf = Buffer::empty(area);
+                let inner = render_menu_surface(area, &mut buf);
+                render_rows(
+                    inner, &mut buf, &rows, &state, /*max_results*/ 2, "no rows",
+                );
+                buf
+            })
+        };
+        let day = render(crate::terminal_probe::DefaultColors {
+            fg: (0x37, 0x60, 0xbf),
+            bg: (0xe1, 0xe2, 0xe7),
+        });
+        let night = render(crate::terminal_probe::DefaultColors {
+            fg: (0xc0, 0xca, 0xf5),
+            bg: (0x1a, 0x1b, 0x26),
+        });
+
+        assert_eq!(
+            day, night,
+            "menu cells must not depend on the sampled default colours"
+        );
+        assert!(
+            day.content()
+                .iter()
+                .all(|cell| cell.bg == ratatui::style::Color::Reset),
+            "menus must not carry a fill that a palette flip would leave stale"
+        );
+        let inner = menu_surface_inset(area);
+        let selected = day[(inner.x, inner.y)].style();
+        let other = day[(inner.x, inner.y + 1)].style();
+        assert_eq!(selected.fg, accent_style().fg);
+        assert!(selected.add_modifier.contains(Modifier::BOLD));
+        assert_ne!(selected, other, "selection must stay distinguishable");
     }
 }

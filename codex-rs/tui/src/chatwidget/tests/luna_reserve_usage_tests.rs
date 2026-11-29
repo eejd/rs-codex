@@ -175,7 +175,7 @@ async fn luna_reserve_usage_survives_banner_dismissal_and_typing_during_a_turn()
             let area = Rect::new(0, 0, 80, chat.bottom_pane.desired_height(/*width*/ 80));
             let mut buffer = Buffer::empty(area);
             chat.bottom_pane.render(area, &mut buffer);
-            // Do not rely on the terminal's bold default foreground or dim important copy.
+            // Do not dim important copy.
             for (y, text) in buffer
                 .content
                 .chunks(80)
@@ -188,7 +188,8 @@ async fn luna_reserve_usage_survives_banner_dismissal_and_typing_during_a_turn()
                 })
             {
                 let copy = &buffer[(2, y)];
-                assert_eq!(copy.fg, crate::terminal_palette::rgb_color(colors.fg));
+                // Terminal-default foreground: independent of the sampled palette.
+                assert_eq!(copy.fg, ratatui::style::Color::Reset);
                 assert!(
                     !copy.modifier.contains(ratatui::style::Modifier::DIM),
                     "{text}"
@@ -237,7 +238,10 @@ async fn luna_reserve_prompt_preserves_the_composer_palette_on_exit() {
             chat.bottom_pane.render(area, &mut active);
             let cursor = chat.bottom_pane.cursor_pos(area).expect("composer cursor");
             let ordinary_style = crate::style::user_message_style();
-            assert_eq!(active[(0, cursor.1)].bg, ordinary_style.bg.unwrap());
+            assert_eq!(
+                active[(0, cursor.1)].bg,
+                ordinary_style.bg.unwrap_or_default()
+            );
             assert_eq!(active[(0, cursor.1)].bg, active[(0, cursor.1 - 1)].bg);
             chat.set_model("gpt-5.6-sol");
             let area = Rect::new(0, 0, 80, chat.bottom_pane.desired_height(/*width*/ 80));
@@ -246,7 +250,7 @@ async fn luna_reserve_prompt_preserves_the_composer_palette_on_exit() {
             let restored_cursor = chat.bottom_pane.cursor_pos(area).expect("composer cursor");
             assert_eq!(
                 inactive[(0, restored_cursor.1)].bg,
-                ordinary_style.bg.unwrap()
+                ordinary_style.bg.unwrap_or_default()
             );
             assert_eq!(restored_cursor.1, cursor.1);
         });

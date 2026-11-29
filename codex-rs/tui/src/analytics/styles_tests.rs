@@ -160,17 +160,21 @@ fn chat_selection_keeps_a_highlighted_trailing_blank_after_wrapping() {
                     let area = Rect::new(/*x*/ 0, /*y*/ 0, width, /*height*/ 30);
                     let mut buffer = Buffer::empty(area);
                     view.render(area, &mut buffer);
-                    let selection = crate::bottom_pane::selection_style().bg.unwrap();
+                    let selection = crate::bottom_pane::selection_style().fg.unwrap();
+                    let is_selected = |cell: &ratatui::buffer::Cell| {
+                        cell.fg == selection
+                            && cell.modifier.contains(ratatui::style::Modifier::BOLD)
+                    };
                     let selected_rows = buffer
                         .content
                         .chunks(usize::from(width))
                         .skip(usize::from(view.body_area.y))
                         .take(usize::from(view.body_area.height))
-                        .filter(|row| row.iter().any(|cell| cell.bg == selection))
+                        .filter(|row| row.iter().any(|cell| is_selected(cell)))
                         .collect::<Vec<_>>();
                     assert!(!selected_rows.is_empty());
                     for row in selected_rows {
-                        let end = row.iter().rposition(|cell| cell.bg == selection).unwrap();
+                        let end = row.iter().rposition(|cell| is_selected(cell)).unwrap();
                         assert_eq!(row[end].symbol(), " ");
                         assert!(
                             row[..end]

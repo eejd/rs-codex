@@ -2,7 +2,6 @@ use super::styles::envelope;
 use super::styles::paint_style;
 use super::styles::spark_frame;
 use super::*;
-use crate::terminal_palette::rgb_color;
 use pretty_assertions::assert_eq;
 use ratatui::widgets::Widget;
 
@@ -26,10 +25,10 @@ fn frame(area: Rect, buf: &Buffer) -> Vec<String> {
             .map(|column| buf[(column, row)].symbol())
             .collect::<String>()
     });
-    let tint = (area.y..area.bottom()).map(|row| {
+    let ink = (area.y..area.bottom()).map(|row| {
         (area.x..area.right())
             .map(|column| {
-                if buf[(column, row)].bg == Color::Reset {
+                if buf[(column, row)].fg == Color::Reset {
                     '.'
                 } else {
                     '#'
@@ -37,7 +36,7 @@ fn frame(area: Rect, buf: &Buffer) -> Vec<String> {
             })
             .collect::<String>()
     });
-    symbols.chain(tint).collect()
+    symbols.chain(ink).collect()
 }
 
 fn style_name(style: IgnitionStyle) -> &'static str {
@@ -49,7 +48,6 @@ fn style_name(style: IgnitionStyle) -> &'static str {
 }
 
 fn paint(tier: EffortTier, style: IgnitionStyle, elapsed: Duration, area: Rect, buf: &mut Buffer) {
-    let term_bg = (18, 22, 28);
     let mut canvas = Canvas {
         area,
         protected: Rect::new(
@@ -59,16 +57,8 @@ fn paint(tier: EffortTier, style: IgnitionStyle, elapsed: Duration, area: Rect, 
             area.height.saturating_sub(1).min(1),
         ),
         buf,
-        band_rgb: user_message_bg_rgb(term_bg),
-        color_level: StdoutColorLevel::TrueColor,
     };
-    paint_style(
-        tier,
-        style,
-        elapsed,
-        tier.hues(/*on_light_bg*/ false),
-        &mut canvas,
-    );
+    paint_style(tier, style, elapsed, tier.hues(), &mut canvas);
 }
 
 #[test]
@@ -105,58 +95,25 @@ fn effort_animation_requires_motion_and_a_reliable_palette() {
 }
 
 #[test]
-fn prompt_accent_blends_with_the_terminal_foreground() {
-    for (tier, fg, bg, expected) in [
-        (
-            EffortTier::Ultra,
-            (224, 220, 214),
-            (18, 22, 28),
-            (191, 142, 249),
-        ),
-        (EffortTier::Max, (30, 32, 36), (250, 248, 244), (155, 88, 5)),
+fn prompt_accent_is_the_tier_ansi_color_once_charged() {
+    for (tier, expected) in [
+        (EffortTier::Max, Color::Red),
+        (EffortTier::Ultra, Color::Magenta),
     ] {
-        assert_eq!(
-            tier.accent_color_for(
-                /*charge*/ 1.0,
-                Some(fg),
-                Some(bg),
-                StdoutColorLevel::TrueColor,
-            ),
-            Some(rgb_color(expected))
-        );
-    }
-}
-
-#[test]
-fn prompt_accent_degrades_with_terminal_color_support() {
-    let fg = (224, 220, 214);
-    let bg = (18, 22, 28);
-
-    assert!(matches!(
-        EffortTier::Ultra.accent_color_for(
-            /*charge*/ 1.0,
-            Some(fg),
-            Some(bg),
+        for color_level in [
+            StdoutColorLevel::TrueColor,
             StdoutColorLevel::Ansi256,
-        ),
-        Some(Color::Indexed(_))
-    ));
-    for (tier, color_level, expected) in [
-        (
-            EffortTier::Max,
             StdoutColorLevel::Ansi16,
-            Some(Color::Yellow),
-        ),
-        (
-            EffortTier::Ultra,
-            StdoutColorLevel::Ansi16,
-            Some(Color::Magenta),
-        ),
-        (EffortTier::Ultra, StdoutColorLevel::Unknown, None),
-    ] {
+        ] {
+            assert_eq!(
+                tier.accent_color_for(/*charge*/ 1.0, color_level),
+                Some(expected)
+            );
+            assert_eq!(tier.accent_color_for(/*charge*/ 0.0, color_level), None);
+        }
         assert_eq!(
-            tier.accent_color_for(/*charge*/ 1.0, Some(fg), Some(bg), color_level),
-            expected
+            tier.accent_color_for(/*charge*/ 1.0, StdoutColorLevel::Unknown),
+            None
         );
     }
 }
@@ -167,17 +124,12 @@ fn max_and_ultra_prompts_render_their_accent_and_glyph() {
         /*x*/ 0, /*y*/ 0, /*width*/ 1, /*height*/ 1,
     );
     for (tier, glyph, color) in [
-        (EffortTier::Max, "›", Color::Yellow),
+        (EffortTier::Max, "›", Color::Red),
         (EffortTier::Ultra, "»", Color::Magenta),
     ] {
         let mut buf = Buffer::empty(area);
-        tier.prompt_for(
-            /*charge*/ 1.0,
-            Some((224, 220, 214)),
-            Some((18, 22, 28)),
-            StdoutColorLevel::Ansi16,
-        )
-        .render(area, &mut buf);
+        tier.prompt_for(/*charge*/ 1.0, StdoutColorLevel::Ansi16)
+            .render(area, &mut buf);
         let prompt = &buf[(0, 0)];
         assert_eq!(prompt.symbol(), glyph);
         assert_eq!(prompt.style().fg, Some(color));

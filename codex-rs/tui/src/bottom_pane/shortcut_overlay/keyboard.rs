@@ -1,13 +1,6 @@
 //! Draws a US QWERTY tenkeyless keyboard with highlighted shortcut keys.
 
-use crate::color::blend;
-use crate::color::is_light;
-use crate::style::readable_color_on;
 use crate::style::selection_style;
-use crate::terminal_palette::best_color;
-use crate::terminal_palette::default_bg;
-use crate::terminal_palette::default_fg;
-use crate::terminal_palette::rgb_color;
 use crossterm::event::KeyCode;
 use crossterm::event::ModifierKeyCode::*;
 use ratatui::style::Color;
@@ -67,69 +60,20 @@ const fn key(code: KeyCode, label: &'static str) -> Cap<'static> {
     Cap(code, label, label.len() + 2)
 }
 
+/// Panel, border, unbound key cap, bound key cap.
+///
+/// Every surface is the terminal's own default; the border is dimmed and bound keys use
+/// reverse video, so nothing depends on the sampled terminal palette.
 fn keyboard_styles() -> [Style; 4] {
-    let terminal_default = Style::default().bg(Color::Reset);
-    let fallback = [
+    let terminal_default = Style::default().fg(Color::Reset).bg(Color::Reset);
+    [
         terminal_default,
-        terminal_default,
+        terminal_default.dim(),
         terminal_default,
         selection_style(),
-    ];
-    let (Some(background), Some(foreground)) = (default_bg(), default_fg()) else {
-        return fallback;
-    };
-    let panel_rgb = blend(foreground, background, /*alpha*/ 0.07);
-    let (panel_fill, cap_fill, bound_fill) = match best_color(panel_rgb) {
-        Color::Reset => {
-            return fallback;
-        }
-        Color::Indexed(_) => {
-            // Use distinct xterm swatches so palette reduction cannot merge the surfaces.
-            let (panel, alternate, cap, bound) = if is_light(background) {
-                (
-                    (228, 228, 228),
-                    (218, 218, 218),
-                    (198, 198, 198),
-                    (175, 215, 255),
-                )
-            } else {
-                ((48, 48, 48), (58, 58, 58), (78, 78, 78), (0, 95, 135))
-            };
-            let panel = best_color(panel);
-            let panel = if panel == best_color(background) {
-                best_color(alternate)
-            } else {
-                panel
-            };
-            (panel, best_color(cap), best_color(bound))
-        }
-        panel => (
-            panel,
-            best_color(blend(foreground, background, /*alpha*/ 0.22)),
-            best_color(blend((35, 100, 140), panel_rgb, /*alpha*/ 0.63)),
-        ),
-    };
-    let panel = Style::default().bg(panel_fill);
-    let border = panel.fg(readable_color_on(
-        rgb_color(blend(foreground, background, /*alpha*/ 0.60)),
-        Some(panel_fill),
-    ));
-    let cap = Style::default()
-        .bg(cap_fill)
-        .fg(readable_color_on(rgb_color(foreground), Some(cap_fill)));
-    let bound = if [panel_fill, cap_fill].contains(&bound_fill) {
-        selection_style()
-    } else {
-        Style::default()
-            .bg(bound_fill)
-            .fg(readable_color_on(
-                rgb_color((190, 228, 255)),
-                Some(bound_fill),
-            ))
-            .bold()
-    };
-    [panel, border, cap, bound]
+    ]
 }
+
 fn cap(
     row: &mut Line<'static>,
     Cap(code, label, width): Cap<'_>,

@@ -1,6 +1,6 @@
 //! Render each tagged title and the following suggestions from the tool's visible Markdown.
 
-use crate::style::accent_color_on;
+use crate::style::accent_color;
 use crate::terminal_hyperlinks::HyperlinkLine;
 use crate::terminal_hyperlinks::prefix_hyperlink_lines;
 use codex_protocol::items::AsyncUserInputQuestion;
@@ -46,7 +46,7 @@ pub(super) fn render(
     titles: &[Range<usize>],
     markdown: impl Fn(&str) -> Vec<HyperlinkLine>,
 ) -> Vec<HyperlinkLine> {
-    let accent = Style::new().fg(accent_color_on(/*background*/ None));
+    let accent = Style::new().fg(accent_color());
     let mut lines = Vec::new();
     for (index, title) in titles.iter().enumerate() {
         if !lines.is_empty() {

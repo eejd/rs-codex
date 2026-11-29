@@ -5,7 +5,7 @@ use crate::async_question_reply::AsyncQuestionReply;
 use crate::line_truncation::truncate_line_to_width;
 use crate::markdown_render::hide_web_link_destination;
 use crate::markdown_render::render_markdown_lines_with_width_cwd_and_hidden_link_destinations;
-use crate::style::accent_color_on;
+use crate::style::accent_color;
 use crate::style::history_prompt_style;
 use crate::terminal_hyperlinks::HyperlinkLine;
 use crate::terminal_hyperlinks::LogicalLineSource;
@@ -23,7 +23,7 @@ pub(super) fn render(
     width: usize,
 ) -> Vec<HyperlinkLine> {
     let surface = history_prompt_style();
-    let accent = accent_color_on(surface.bg);
+    let accent = accent_color();
     let markdown = |text: &str, width| {
         render_markdown_lines_with_width_cwd_and_hidden_link_destinations(
             text,

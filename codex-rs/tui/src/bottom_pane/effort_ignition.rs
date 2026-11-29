@@ -2,9 +2,11 @@
 //! active reasoning effort changes to Max or Ultra, plus the persistent
 //! prompt accent that remains while one of those tiers is active.
 //!
-//! Wave, Aurora, and Pulse are text-safe: backgrounds blend underneath the
-//! draft and glyphs only land in empty cells. Real tier changes choose a
-//! random style without repeating the previous one.
+//! Wave, Aurora, and Pulse are text-safe and palette-safe: they only paint
+//! shade glyphs in empty cells outside the protected draft rows, using the
+//! tier's ANSI accent colours and never an RGB fill, so the effect stays valid
+//! if the terminal flips between light and dark mid-animation. Real tier
+//! changes choose a random style without repeating the previous one.
 //!
 //! The clock starts on the first rendered frame. Browser-backed and native
 //! terminals without reliable ANSI-256/truecolor support, and sessions with
@@ -23,13 +25,7 @@ use ratatui::style::Modifier;
 use ratatui::style::Style;
 use ratatui::text::Span;
 
-use crate::color::blend;
-use crate::color::is_light;
-use crate::style::user_message_bg_rgb;
 use crate::terminal_palette::StdoutColorLevel;
-use crate::terminal_palette::best_color_for_level;
-use crate::terminal_palette::default_bg;
-use crate::terminal_palette::default_fg;
 use crate::terminal_palette::effective_stdout_color_level;
 
 #[path = "effort_ignition_styles.rs"]
@@ -38,7 +34,6 @@ mod styles;
 use styles::Canvas;
 use styles::paint_style;
 
-const PROMPT_ACCENT_ALPHA: f32 = 0.86;
 const CHARGE: Duration = Duration::from_millis(150);
 
 pub(crate) const IGNITION_FRAME_TICK: Duration = Duration::from_millis(33);
@@ -109,69 +104,41 @@ impl EffortTier {
         }
     }
 
-    pub(super) fn hues(self, on_light_bg: bool) -> [(u8, u8, u8); 3] {
-        match (self, on_light_bg) {
-            (Self::Max, false) => [(255, 178, 66), (255, 214, 120), (255, 120, 60)],
-            (Self::Max, true) => [(176, 98, 0), (150, 110, 0), (200, 70, 20)],
-            (Self::Ultra, false) => [(186, 130, 255), (255, 120, 220), (120, 170, 255)],
-            (Self::Ultra, true) => [(124, 58, 217), (190, 40, 150), (30, 100, 220)],
+    pub(super) fn hues(self) -> [Color; 3] {
+        match self {
+            Self::Max => [Color::Yellow, Color::Red, Color::Yellow],
+            Self::Ultra => [Color::Magenta, Color::Blue, Color::Cyan],
         }
     }
 
-    pub(super) fn accent_rgb(self, on_light_bg: bool) -> (u8, u8, u8) {
-        self.hues(on_light_bg)[0]
-    }
-
-    fn accent_fallback(self) -> Color {
+    /// Red rather than Yellow for `Max`: yellow vanishes on many light palettes and the
+    /// background is deliberately not sampled to compensate.
+    fn accent(self) -> Color {
         match self {
-            Self::Max => Color::Yellow,
-            Self::Ultra => Color::Magenta,
+            Self::Max => Color::Red,
+            Self::Ultra => self.hues()[0],
         }
     }
 
     pub(crate) fn prompt(self, charge: f32) -> Span<'static> {
-        self.prompt_for(
-            charge,
-            default_fg(),
-            default_bg(),
-            effective_stdout_color_level(),
-        )
+        self.prompt_for(charge, effective_stdout_color_level())
     }
 
-    fn prompt_for(
-        self,
-        charge: f32,
-        terminal_fg: Option<(u8, u8, u8)>,
-        terminal_bg: Option<(u8, u8, u8)>,
-        color_level: StdoutColorLevel,
-    ) -> Span<'static> {
-        let color = self.accent_color_for(charge, terminal_fg, terminal_bg, color_level);
+    fn prompt_for(self, charge: f32, color_level: StdoutColorLevel) -> Span<'static> {
         let mut style = Style::default().add_modifier(Modifier::BOLD);
-        if let Some(color) = color {
+        if let Some(color) = self.accent_color_for(charge, color_level) {
             style = style.fg(color);
         }
         Span::styled(self.prompt_glyph(), style)
     }
 
-    fn accent_color_for(
-        self,
-        charge: f32,
-        terminal_fg: Option<(u8, u8, u8)>,
-        terminal_bg: Option<(u8, u8, u8)>,
-        color_level: StdoutColorLevel,
-    ) -> Option<Color> {
-        let on_light_bg = terminal_bg.is_some_and(is_light);
-        let accent = self.accent_rgb(on_light_bg);
-        let target = match terminal_fg {
-            Some(fg) => blend(accent, fg, charge.clamp(0.0, 1.0) * PROMPT_ACCENT_ALPHA),
-            None => accent,
-        };
+    /// The tier's ANSI accent once the prompt has charged past halfway; the terminal-default
+    /// foreground before that, and whenever the terminal reports no colour support.
+    fn accent_color_for(self, charge: f32, color_level: StdoutColorLevel) -> Option<Color> {
         match color_level {
-            StdoutColorLevel::TrueColor | StdoutColorLevel::Ansi256 => {
-                Some(best_color_for_level(target, color_level))
-            }
-            StdoutColorLevel::Ansi16 => Some(self.accent_fallback()),
             StdoutColorLevel::Unknown => None,
+            _ if charge.clamp(0.0, 1.0) < 0.5 => None,
+            _ => Some(self.accent()),
         }
     }
 }
@@ -220,10 +187,6 @@ impl EffortIgnition {
             self.cancelled.set(/*val*/ true);
             return false;
         }
-        let Some(term_bg) = default_bg() else {
-            self.cancelled.set(/*val*/ true);
-            return false;
-        };
         let elapsed = match self.started_at.get() {
             Some(started) => started.elapsed(),
             None => {
@@ -235,14 +198,12 @@ impl EffortIgnition {
             area,
             protected,
             buf,
-            band_rgb: user_message_bg_rgb(term_bg),
-            color_level,
         };
         paint_style(
             self.tier,
             self.style,
             elapsed,
-            self.tier.hues(is_light(term_bg)),
+            self.tier.hues(),
             &mut canvas,
         );
         true

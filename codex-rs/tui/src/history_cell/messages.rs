@@ -4,7 +4,7 @@
 use super::markdown_render_cache::MarkdownRenderCache;
 use super::*;
 use crate::async_question_reply::AsyncQuestionReply;
-use crate::style::accent_color_on;
+use crate::style::accent_color;
 use crate::style::history_prompt_style;
 use crate::terminal_hyperlinks::annotate_web_urls;
 use crate::terminal_hyperlinks::lines_with_sources_eq;
@@ -167,19 +167,6 @@ fn build_user_message_lines_with_elements(
     raw_lines
 }
 
-fn user_message_element_style(style: Style, accent: Color) -> Style {
-    let unresolved_background = match style.bg {
-        Some(Color::Indexed(index)) => index < 16,
-        Some(Color::Rgb(..) | Color::Reset) | None => false,
-        Some(_) => true,
-    };
-    if accent == Color::Reset || unresolved_background {
-        style
-    } else {
-        style.fg(accent)
-    }
-}
-
 impl UserHistoryCell {
     pub(crate) fn with_async_replies(
         mut self,
@@ -266,7 +253,7 @@ impl HistoryCell for UserHistoryCell {
             .max(/*other*/ 1);
 
         let style = history_prompt_style();
-        let element_style = user_message_element_style(style, accent_color_on(style.bg));
+        let element_style = style.fg(accent_color());
 
         let wrapped_images = plain_hyperlink_lines(adaptive_wrap_lines(
             self.image_labels_not_in_message()
@@ -358,7 +345,7 @@ fn wrap_user_message(
     style: Style,
     wrap_width: u16,
 ) -> Vec<HyperlinkLine> {
-    let element_style = user_message_element_style(style, accent_color_on(style.bg));
+    let element_style = style.fg(accent_color());
     if message.is_empty() && text_elements.is_empty() {
         return Vec::new();
     }

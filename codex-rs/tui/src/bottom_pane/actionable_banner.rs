@@ -11,8 +11,6 @@ use super::list_selection_view::ListSelectionView;
 use crate::render::Insets;
 use crate::render::RectExt;
 use crate::render::renderable::Renderable;
-use crate::terminal_palette::best_color;
-use crate::terminal_palette::default_fg;
 use crate::wrapping::word_wrap_line_with_source;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
@@ -133,12 +131,11 @@ impl BannerContent {
 impl Renderable for BannerContent {
     fn render(&self, area: Rect, buf: &mut Buffer) {
         let lines = self.wrapped_lines(area.width);
-        // Explicit foreground avoids a terminal's separate bold color washing out the title.
-        let foreground = default_fg().map(best_color).unwrap_or(Color::Reset);
+        // The terminal's own default foreground; a sampled RGB would go stale on a theme flip.
         Widget::render(
             crate::terminal_hyperlinks::HyperlinkParagraph::new(
                 &lines,
-                Style::default().fg(foreground),
+                Style::default().fg(Color::Reset),
             ),
             area,
             buf,

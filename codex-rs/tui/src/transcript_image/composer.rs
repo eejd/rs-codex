@@ -45,9 +45,8 @@ impl ComposerImages {
         // Kitty can scale a nominal raster into its cell placement. Sixel needs physical pixels.
         let cell_size = terminal_cell_size()
             .or_else(|| (protocol != ImageProtocol::Sixel).then_some((8, 16)))?;
-        let background = crate::terminal_palette::default_bg()
-            .map(crate::style::user_message_bg_rgb)
-            .unwrap_or((48, 48, 48));
+        // The message surface is the terminal default, so thumbnails composite onto that sample.
+        let background = crate::terminal_palette::default_bg().unwrap_or((48, 48, 48));
         if previous.as_ref().is_some_and(|old| {
             (old.protocol, old.cell_size, old.background) == (protocol, cell_size, background)
         }) {
